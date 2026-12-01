@@ -1,0 +1,400 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+/*
+ * mdh-cm4-net-lan9645x-overlay.dts
+ *
+ * Raspberry Pi CM4 (BCM2711) overlay for mdh-cm4-switch-poe-3, Rev 3.00:
+ *   IC1  LAN96459F  9-port switch, managed over SPI0/CE0 (Linux DSA)
+ *   U18  LAN8814    quad PHY on IC1 SerDes 0 (QSGMII), managed on IC1 MIIM0
+ *   conduit netdev = CM4 genet (eth0), linked PHY-to-PHY to IC1 CuPHY 0
+ *
+ * Written against the microchip-ung bsp-6.18-2026.09 driver set:
+ *   drivers/mfd/lan9645x-spi.c                 "microchip,lan9645x-spi"
+ *   drivers/irqchip/irq-lan9645x-oic.c         "microchip,lan9645x-oic"
+ *   drivers/pinctrl/pinctrl-ocelot.c           "microchip,lan9645x-pinctrl"
+ *   drivers/net/mdio/mdio-mscc-miim.c          "microchip,lan966x-miim"
+ *   drivers/phy/microchip/lan9645x_serdes.c    "microchip,lan9645x-serdes"
+ *   drivers/net/dsa/microchip/lan9645x/        "microchip,lan9645x-switch"
+ *   drivers/net/phy/micrel.c                   LAN9645x CuPHYs and LAN8814
+ * Reference: arch/arm/boot/dts/microchip/lan966x-pcb8385-lan9645x-evb.dts
+ *
+ * Port map (reports/v13-poe3-rev3.00-de-novo-review.md, section 2):
+ *
+ *   port  netdev  PHY               MDIO           jack  LED
+ *   0     (CPU)   IC1 CuPHY 0       MIIM1 addr 1   CM4   none
+ *   1     lan1    IC1 CuPHY 1       MIIM1 addr 2   RJ1   IC1 GPIO_40
+ *   2     lan2    IC1 CuPHY 2       MIIM1 addr 3   RJ2   IC1 GPIO_38
+ *   3     lan3    IC1 CuPHY 3       MIIM1 addr 4   RJ3   IC1 GPIO_36
+ *   4     lan4    IC1 CuPHY 4       MIIM1 addr 5   RJ4   IC1 GPIO_34
+ *   5     lan7    U18 port 0        MIIM0 addr 4   RJ7   U18 (not in DT)
+ *   6     lan8    U18 port 1        MIIM0 addr 5   RJ8   U18 (not in DT)
+ *   7     lan5    U18 port 2        MIIM0 addr 6   RJ5   U18 (not in DT)
+ *   8     lan6    U18 port 3        MIIM0 addr 7   RJ6   U18 (not in DT)
+ *
+ *   Netdev names follow the jack numbers, so RJn is always "lan<n>".
+ *   Ports 5-8: QSGMII lane n = U18 port n = switch port 5+n. The documents
+ *   do not give that order; it was confirmed on the bench, see port@5.
+ *
+ * CM4 pins this overlay uses:
+ *   GPIO8/9/10/11 = SPI0 CE0/MISO/MOSI/SCLK -> IC1 GPIO_2/1/0/3 (SI client)
+ *   GPIO21        = SW_IRQ_N    <- IC1 GPIO_33 (IRQ0), active low
+ *   GPIO25        = 8814_INT_N  <- U18 INT_N, active low, shared by 4 PHYs
+ *
+ * Not in the device tree on purpose. The poe8 daemon (ipifony-poe8-go) owns
+ * these lines and sequences the switch domain:
+ *   GPIO23 3V3NET_ENABLE         GPIO22 +1V15 / +1V22 enable
+ *   GPIO4/5/6 PG_3V3_NET / PG_1V15 / PG_1V22
+ *   GPIO20 LAN_RESET_REQ (IC1 and U18 share this reset; neither the PHYs
+ *          nor their MDIO bus may be given a reset-gpios)
+ *   GPIO24 CLK_PDN, GPIO26 HW_SW_CTRL (CDCE6214)
+ * The PoE lines (GPIO16 interrupt, GPIO18, GPIO19, GPIO27) are not here
+ * either.
+ *
+ * Loading. Never from config.txt, and no dtparam=spi=on: the SPI driver's
+ * probe is one-shot and fails if the switch is unclocked or in reset. The
+ * poe8 daemon loads both overlays at run time, after the clock is locked
+ * and reset is released, and removes them in reverse order:
+ *     dtoverlay spi0-1cs cs0_pin=8
+ *     dtoverlay mdh-cm4-net-lan9645x
+ *     ...
+ *     dtoverlay -r mdh-cm4-net-lan9645x
+ *     dtoverlay -r spi0-1cs
+ * spi0-1cs enables spi0 with CE0 only, which leaves spidev0 on CE0;
+ * fragment@1 below removes it before fragment@2 puts the switch there.
+ * This overlay does not enable spi0 itself, so it needs spi0-1cs first.
+ *
+ * Build (no cpp needed, constants are inlined):
+ *   dtc -@ -I dts -O dtb -o mdh-cm4-net-lan9645x.dtbo mdh-cm4-net-lan9645x-overlay.dts
+ *   cp mdh-cm4-net-lan9645x.dtbo /boot/firmware/overlays/
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "brcm,bcm2711";
+
+	fragment@0 {
+		target-path = "/";
+		__overlay__ {
+			/* This clock is being kept because it is a dependency of possible future nodes for the LAN9645x's i2c or SGPIO.  */
+			lan9645x_clock: lan9645x-clock {
+				compatible = "fixed-clock";
+				#clock-cells = <0>;
+				clock-frequency = <165625000>;
+			};
+		};
+	};
+
+	/*
+	 * CE0 is the switch, not spidev. Keep this fragment ahead of the one
+	 * that adds the switch: at run time the kernel acts on the changes in
+	 * fragment order, and CE0 has to be free before soc@0 is registered.
+	 */
+	fragment@1 {
+		target = <&spidev0>;
+		__overlay__ {
+			status = "disabled";
+		};
+	};
+
+	fragment@2 {
+		target = <&spi0>;
+		__overlay__ {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			/*
+			 * No status = "okay" here: spi0-1cs has already enabled the
+			 * controller. Without spi0-1cs this overlay binds nothing.
+			 */
+
+			lan9645x_soc: soc@0 {
+				compatible = "microchip,lan9645x-spi";
+				reg = <0>;
+				/*
+				 * 10 MHz. Owner's limit for this link (2026-11-25): do
+				 * not run it faster. The data sheet maximum is 25 MHz.
+				 * The MFD derives the SI padding-byte count from this
+				 * value: ceil((f_kHz * 2 us + 1500) / 8000)
+				 *   10 MHz -> 3 bytes, 20 MHz -> 6, 25 MHz -> 7
+				 * The CM4 controller divides its core clock by an even
+				 * number, rounded up, so the clock on the wire is never
+				 * above this value.
+				 */
+				spi-max-frequency = <10000000>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+
+				/* ------- outbound interrupt controller ------- */
+				lan9645x_irq: interrupt-controller@52001c {
+					compatible = "microchip,lan9645x-oic";
+					#address-cells = <0>;
+					reg = <0>;
+					reg-names = "cpu_intr";
+					pinctrl-names = "default";
+					pinctrl-0 = <&irq_pins>;
+					microchip,dst_target = <2>;	/* external IRQ0 */
+					microchip,drv_mode = <1>;	/* always driven */
+					interrupt-controller;
+					#interrupt-cells = <1>;
+					/* 8 = IRQ_TYPE_LEVEL_LOW; SW_IRQ_N on CM4 GPIO21 */
+					interrupt-parent = <&gpio>;
+					interrupts-extended = <&gpio 21 8>;
+					interrupt-names = "external-irq";
+				};
+
+
+
+				/* ---------------- pin control ---------------- */
+				gpio_lan9645x: pinctrl@4028 {
+					compatible = "microchip,lan9645x-pinctrl";
+					reg = <0>;
+					reg-names = "gcb_gpio";
+					gpio-controller;
+					#gpio-cells = <2>;
+					gpio-ranges = <&gpio_lan9645x 0 0 51>;
+
+					/* IC1 pin 74 -> SW_IRQ_N -> CM4 GPIO21 */
+					irq_pins: irq-pins {
+						pins = "GPIO_33";
+						function = "irq0";
+					};
+
+					/*
+					 * MIIM0 to U18: GPIO_28 = MDC (IC1 pin 79, also the
+					 * MGMT_MODE1 strap), GPIO_29 = MDIO (IC1 pin 78).
+					 */
+					lan9645x_miim0_pins: miim0-pins {
+						pins = "GPIO_28", "GPIO_29";
+						function = "miim";
+					};
+
+					/*
+					 * CuPHY LED0 outputs, one LED per jack:
+					 *   GPIO_40 = CuPHY 1 LED0 -> RJ1
+					 *   GPIO_38 = CuPHY 2 LED0 -> RJ2
+					 *   GPIO_36 = CuPHY 3 LED0 -> RJ3
+					 *   GPIO_34 = CuPHY 4 LED0 -> RJ4 (also the JTAG_ENB strap)
+					 * The LED1 pins (GPIO_35/37/39/41) and the CuPHY 0 pins
+					 * (GPIO_42/43, the CM4 link) are not connected.
+					 *
+					 * Each LED runs from +3V3_NET into the pin, so it is
+					 * active low. That is the reset drive mode (open drain),
+					 * so no port carries microchip,led-drive-mode.
+					 */
+					lan9645x_leds: lan9645x-leds-pins {
+						pins = "GPIO_34", "GPIO_36", "GPIO_38", "GPIO_40";
+						function = "phy_led";
+					};
+				};
+
+
+				/* ------- MIIM0: external bus, LAN8814 (U18) ------- */
+				mdio@4098 {
+					compatible = "microchip,lan966x-miim";
+					reg = <0x4098>;
+					reg-names = "gcb_miim0";
+					#address-cells = <1>;
+					#size-cells = <0>;
+					pinctrl-names = "default";
+					pinctrl-0 = <&lan9645x_miim0_pins>;
+
+					/*
+					 * U18 is strapped to PHY addresses 4-7. All four PHYs
+					 * share 8814_INT_N on CM4 GPIO25 (4.7 k pull-up);
+					 * 8 = IRQ_TYPE_LEVEL_LOW.
+					 *
+					 * No reset-gpios here or on the bus: U18 shares
+					 * LAN_RESET with IC1. No coma-mode-gpios: COMA_MODE is
+					 * held low by a resistor.
+					 */
+					lan8814_p0: ethernet-phy@4 {	/* U18 port 0 -> RJ7 */
+						reg = <4>;
+						interrupts-extended = <&gpio 25 8>;
+					};
+
+					lan8814_p1: ethernet-phy@5 {	/* U18 port 1 -> RJ8 */
+						reg = <5>;
+							interrupts-extended = <&gpio 25 8>;
+					};
+
+					lan8814_p2: ethernet-phy@6 {	/* U18 port 2 -> RJ5 */
+						reg = <6>;
+						interrupts-extended = <&gpio 25 8>;
+					};
+
+					lan8814_p3: ethernet-phy@7 {	/* U18 port 3 -> RJ6 */
+						reg = <7>;
+						interrupts-extended = <&gpio 25 8>;
+					};
+				};
+
+				/* ---------- MIIM1: internal CuPHY bus ---------- */
+				mdio@40bc {
+					compatible = "microchip,lan966x-miim";
+					reg = <0x40bc>, <0>;
+					reg-names = "gcb_miim1", "phy";
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					cuphy0: ethernet-phy@1 {	/* -> CM4 */
+						interrupts-extended = <&lan9645x_irq 12>;
+						reg = <0x1>;
+					};
+
+					cuphy1: ethernet-phy@2 {	/* -> RJ1 */
+						interrupts-extended = <&lan9645x_irq 13>;
+						reg = <0x2>;
+					};
+
+					cuphy2: ethernet-phy@3 {	/* -> RJ2 */
+						interrupts-extended = <&lan9645x_irq 14>;
+						reg = <0x3>;
+					};
+
+					cuphy3: ethernet-phy@4 {	/* -> RJ3 */
+						interrupts-extended = <&lan9645x_irq 15>;
+						reg = <0x4>;
+					};
+
+					cuphy4: ethernet-phy@5 {	/* -> RJ4 */
+						interrupts-extended = <&lan9645x_irq 16>;
+						reg = <0x5>;
+					};
+				};
+
+				/*
+				 * SerDes block. SerDes 0 carries QSGMII to U18; SerDes 1
+				 * is not connected. The driver reads the 125 MHz
+				 * reference selection from the straps. Neither pair is
+				 * swapped on the board, so no microchip,s0-tx-inverted
+				 * or microchip,s0-rx-inverted.
+				 */
+				lan9645x_serdes: serdes@b0000 {
+					compatible = "microchip,lan9645x-serdes";
+					reg = <0>, <0>;
+					reg-names = "hsio", "chip_top";
+					#phy-cells = <2>;
+					status = "okay";
+				};
+
+				/* ------------------ the switch ------------------ */
+				lan9645x: ethernet-switch@1 {
+					compatible = "microchip,lan9645x-switch";
+					reg = <0>;
+					interrupts-extended = <&lan9645x_irq 27>,
+							      <&lan9645x_irq 26>,
+							      <&lan9645x_irq 17>;
+					interrupt-names = "lan9645x-ptp",
+							  "lan9645x-ptp-ext",
+							  "lan9645x-ana";
+					pinctrl-names = "default";
+					pinctrl-0 = <&lan9645x_leds>;
+
+					ethernet-ports {
+						#address-cells = <1>;
+						#size-cells = <0>;
+
+						/*
+						 * CPU port: CuPHY 0, capacitor-coupled to the
+						 * CM4's own gigabit PHY. No label: DSA does not
+						 * create a netdev for it.
+						 */
+						lan9645x_p0: port@0 {
+							reg = <0>;
+							phy-mode = "gmii";
+							phy-handle = <&cuphy0>;
+							ethernet = <&genet>;
+						};
+
+						/* P1..P4 = RJ1..RJ4 */
+						lan9645x_p1: port@1 {
+							reg = <1>;
+							label = "lan1";
+							phy-mode = "gmii";
+							phy-handle = <&cuphy1>;
+						};
+
+						lan9645x_p2: port@2 {
+							reg = <2>;
+							label = "lan2";
+							phy-mode = "gmii";
+							phy-handle = <&cuphy2>;
+						};
+
+						lan9645x_p3: port@3 {
+							reg = <3>;
+							label = "lan3";
+							phy-mode = "gmii";
+							phy-handle = <&cuphy3>;
+						};
+
+						lan9645x_p4: port@4 {
+							reg = <4>;
+							label = "lan4";
+							phy-mode = "gmii";
+							phy-handle = <&cuphy4>;
+						};
+
+						/*
+						 * P5..P8: QSGMII on SerDes 0 through U18.
+						 *
+						 * phys = <&lan9645x_serdes port index>; index 0 is
+						 * LAN9645X_SERDES6G(0). All four ports name the
+						 * same SerDes, as the driver's mux table expects.
+						 *
+						 * No managed = "in-band-status": link state comes
+						 * from the PHY over MIIM0. micrel.c turns the
+						 * LAN8814's host-side QSGMII auto-negotiation off,
+						 * and older LAN8814 silicon reports the in-band
+						 * link bit as always 0.
+						 *
+						 * QSGMII lane order: lane n = U18 port n = switch
+						 * port 5+n. The documents do not give it. It was
+						 * confirmed on the Rev 3.00 board on 2026-11-28
+						 * with "qsgmii-stress.py map": with the test
+						 * pattern sent from one U18 port at a time, the
+						 * checker of switch port 5+n locked for U18 port n.
+						 * That test does not cover the jack wiring. To
+						 * check a jack, plug a cable into it alone: the
+						 * netdev named after it must be the one that shows
+						 * carrier.
+						 */
+						lan9645x_p5: port@5 {		/* U18 port 0 -> RJ7 */
+							reg = <5>;
+							label = "lan7";
+							phy-mode = "qsgmii";
+							phys = <&lan9645x_serdes 5 0>;
+							phy-handle = <&lan8814_p0>;
+						};
+
+						lan9645x_p6: port@6 {		/* U18 port 1 -> RJ8 */
+							reg = <6>;
+							label = "lan8";
+							phy-mode = "qsgmii";
+							phys = <&lan9645x_serdes 6 0>;
+							phy-handle = <&lan8814_p1>;
+						};
+
+						lan9645x_p7: port@7 {		/* U18 port 2 -> RJ5 */
+							reg = <7>;
+							label = "lan5";
+							phy-mode = "qsgmii";
+							phys = <&lan9645x_serdes 7 0>;
+							phy-handle = <&lan8814_p2>;
+						};
+
+						lan9645x_p8: port@8 {		/* U18 port 3 -> RJ6 */
+							reg = <8>;
+							label = "lan6";
+							phy-mode = "qsgmii";
+							phys = <&lan9645x_serdes 8 0>;
+							phy-handle = <&lan8814_p3>;
+						};
+					};
+				};
+			};
+		};
+	};
+};
+
