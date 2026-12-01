@@ -3752,10 +3752,14 @@ Name:   mdh-cm4-net-lan9645x
 Info:   mdh-cm4-switch-poe-3 (Rev 3.00) CM4 carrier: Microchip LAN96459
         switch managed over SPI0 CE0 (DSA, CM4 Ethernet/GENET as the conduit
         on switch port 0) with a LAN8814 quad PHY in QSGMII mode on switch
-        ports 5-8. The board's daemon loads it at run time, after the switch
-        power, clock and reset have been sequenced, and after "spi0-1cs
-        cs0_pin=8"; it must not be loaded from config.txt. Remove it before
-        removing spi0-1cs. See the comments in the overlay source.
+        ports 5-8. Requires the bcm2711-rpi-cm4-poe8.dtb base device tree
+        ("device_tree=bcm2711-rpi-cm4-poe8.dtb" in config.txt), which has no
+        SPI0 controller: the overlay creates the whole SPI0 controller with
+        the switch inside it, so it applies and removes without changing
+        any base-tree property. The board's daemon loads it at run time,
+        after the switch power, clock and reset have been sequenced; it
+        must not be loaded from config.txt. See the comments in the overlay
+        source.
 Load:   dtoverlay=mdh-cm4-net-lan9645x (at run time only)
 Params: <None>
 
