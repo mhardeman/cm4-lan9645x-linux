@@ -90,6 +90,7 @@ patch as the driver (`Documentation/devicetree/bindings/...`).
 | 0028 | overlays: replace `cm4-poe8-lan9645x` with `mdh-cm4-net-lan9645x` | The board's actual overlay (mdh-cm4-switch-poe-3 Rev 3.00), loaded at run time by the poe8 daemon. See section 6. |
 | 0030 | ARM: dts: add `bcm2711-rpi-cm4-poe8` | Stock CM4 DT without the SPI0 controller, for the run-time SPI0 overlay. See section 6. |
 | 0031 | overlays: `mdh-cm4-net-lan9645x`: create the SPI0 controller | The overlay creates the whole SPI0 controller (replacing `spi0-1cs`), so it changes no base-tree property and logs no memory-leak warnings. |
+| 0032 | overlays: `mdh-cm4-net-lan9645x`: mux unused `phy_led` pins to GPIO | Every `phy_led`-capable pin not wired to an LED is set to a GPIO input, so no CuPHY LED signal reaches an unused pin. |
 
 ### Microchip pre-patches (already in the BSP tree used as the source)
 
@@ -207,7 +208,9 @@ pins and loading rules. In summary:
 * Switch ports: **0 = CPU port** (CuPHY 0 ↔ CM4 PHY, `ethernet = <&genet>`);
   1–4 CuPHY (`lan1`..`lan4`); 5–8 QSGMII via SerDes 0 to U18
   (`lan7`, `lan8`, `lan5`, `lan6`, named after the RJ jacks)
-* CuPHY LED0 pins `GPIO_34/36/38/40`
+* CuPHY LED0 pins `GPIO_34/36/38/40`. All other `phy_led`-capable pins
+  (`GPIO_35/37/39/41–43/46–50`) are set to GPIO inputs by the switch's
+  `pinctrl-0`, so no LED signal is routed to a pin the board doesn't use
 
 **Base device tree:** `bcm2711-rpi-cm4-poe8.dtb` (patch 0030), selected in
 `config.txt` with `device_tree=bcm2711-rpi-cm4-poe8.dtb`. It is the stock
