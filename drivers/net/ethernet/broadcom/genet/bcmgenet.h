@@ -35,6 +35,14 @@
 #define ENET_PAD		8
 #define ENET_MAX_MTU_SIZE	(ETH_DATA_LEN + ETH_HLEN + VLAN_HLEN + \
 				 ENET_BRCM_TAG_LEN + ETH_FCS_LEN + ENET_PAD)
+
+/* Receive Status Block prepended to every frame by the RBUF when
+ * RBUF_64B_EN is set, and the 2 bytes of IP-header alignment padding
+ * inserted when RBUF_ALIGN_2B is set. Both live inside the RX buffer
+ * and are stripped by the driver (skb_pull(skb, 66) in bcmgenet_rx_poll).
+ */
+#define ENET_RSB_LEN		64
+#define ENET_RX_ALIGN_LEN	2
 #define DMA_MAX_BURST_LENGTH    0x10
 
 /* misc. configuration */
@@ -218,6 +226,13 @@ struct bcmgenet_rx_stats64 {
 #define  RBUF_64B_EN			(1 << 0)
 #define  RBUF_ALIGN_2B			(1 << 1)
 #define  RBUF_BAD_DIS			(1 << 2)
+
+/* 8-bit, units of 16 bytes: number of frame bytes the RBUF accumulates
+ * before it writes the status block and signals the packet to the RDMA.
+ * A frame longer than this is delivered as multiple descriptors
+ * (SOP without EOP), which bcmgenet_rx_poll() drops as fragmented.
+ */
+#define RBUF_PKT_RDY_THLD		0x08
 
 #define RBUF_STATUS			0x0C
 #define  RBUF_STATUS_WOL		(1 << 0)
