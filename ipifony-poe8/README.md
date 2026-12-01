@@ -1,0 +1,333 @@
+# CM4 PoE8 kernel: changes relative to stock Raspberry Pi Linux
+
+This directory documents how this tree (`mdh-linux`) differs from the
+stock Raspberry Pi kernel (`raspberrypi/linux`, branch `rpi-6.18.y`), and
+why. It is documentation only. Kbuild never descends into it, and
+`make clean`/`mrproper`/`distclean` leave it alone.
+
+| | |
+|---|---|
+| Target | Raspberry Pi CM4 on the custom "PoE8" carrier board |
+| Switch | Microchip LAN9645x (e.g. LAN96459), managed over SPI |
+| External PHY | Microchip LAN8814 quad PHY, QSGMII (rev D) |
+| CPU conduit | BCM GENET (CM4 on-module PHY) → LAN9645x port |
+| Base | `rpi-6.18.y` @ `16ae2649dcfa` (Linux 6.18.65) |
+| Feature source | Microchip UNG BSP `bsp-6.18-2026.09` (Linux 6.18.36) + 2 local pre-patches |
+| Branch | `mdh-linux-202612` (`poe8-lan9645x` points to the same commit) |
+| Kernel release | `6.18.65-ipifonypoe-v8` |
+| Work done | 2026-11-30 / 2026-12-01 |
+
+Contents:
+
+1. [Patch series](#1-patch-series)
+2. [How the port was done](#2-how-the-port-was-done)
+3. [Deliberate differences from the Microchip BSP](#3-deliberate-differences-from-the-microchip-bsp)
+4. [What was not ported](#4-what-was-not-ported)
+5. [Kernel configuration](#5-kernel-configuration)
+6. [Device tree overlays and dtparams](#6-device-tree-overlays-and-dtparams)
+7. [Modules and load order](#7-modules-and-load-order)
+8. [Building](#8-building)
+9. [Verification performed](#9-verification-performed)
+10. [Known issues, caveats and TODO](#10-known-issues-caveats-and-todo)
+
+---
+
+## 1. Patch series
+
+The patch files are kept next to this repo in `cm4-poe8-linux/patches/`.
+They are the same as the commits on `mdh-linux-202612` after
+`16ae2649dcfa`. Each commit message names the Microchip BSP commits it
+came from.
+
+### Pre-existing local change
+
+| # | Patch | Notes |
+|---|---|---|
+| 0001 | net: bcmgenet: larger max MTU | Lets GENET carry DSA-tagged frames as the CPU conduit. |
+
+### Networking core (needed by the LAN9645x offloads)
+
+| # | Patch | Notes |
+|---|---|---|
+| 0002 | net: add skb redundancy info and `SCM_REDUNDANCY` | HSR/PRP metadata (port, path id, seq nr, LSDU size) in `skb_shared_info`; `SO_REDUNDANCY` socket option for e.g. ptp4l over HSR. |
+| 0003 | net: bridge: mrp: extend MRP for hardware offload | Best-MAC, frame autogeneration helpers, interval-0 stop, port validation. |
+| 0004 | net: hsr: switchdev node offload, HSR-SAN redbox offload, PTP | New `SWITCHDEV_OBJ_ID_NODE_HSR`, proxy nodes, hwtstamp on the HSR master, redundancy info propagation. |
+| 0005 | net: switchdev: do not recurse into a DSA conduit | Uses a new `dsa_stubs` hook. |
+| 0006 | net: sched: cls_matchall: flow actions on destroy/stats | |
+| 0007 | net: phylink: add `phylink_init_eee()` | |
+| 0008 | phy: add `phy_set_duplex()` | Generic PHY (SerDes) duplex op. |
+| 0009 | net: dsa: core hooks for LAN9645x offloads | DCB PCP/DEI + PFC, mrouter/mc_disabled, HSR nodes and redundancy, full MRP ops, `port_rxtstamp_all`, matchall goto, flower chain templates. |
+
+### LAN9645x and related drivers
+
+| # | Patch | Module(s) |
+|---|---|---|
+| 0010 | net: dsa: tag_lan9645x | `tag_lan9645x` (DSA tag protocol `lan9645x`, id 30) |
+| 0011 | net: microchip: VCAP extensions, AFI and MRP libraries | `VCAP`, `AFI`, `MCHP_MRP` (all built in) |
+| 0012 | net: mdio: mscc-miim: clause 45 + optional bus reset | `mdio-mscc-miim` |
+| 0013 | pinctrl: ocelot: LAN9645x/LAN969x support, SPI-regmap fixes | `pinctrl-ocelot` |
+| 0014 | irqchip: LAN9645x outbound interrupt controller | `irq-lan9645x-oic` |
+| 0015 | mfd: LAN9645x SPI multi-function driver | `lan9645x-spi` |
+| 0016 | i2c: designware: LAN9645x I2C via parent regmap | `i2c-designware-platform` |
+| 0017 | pinctrl: microchip-sgpio: LAN9645x support | `pinctrl-microchip-sgpio` |
+| 0018 | phy: microchip: LAN9645x SerDes driver | `lan9645x_serdes` |
+| 0019 | net: phy: micrel: LAN9645x internal PHY, LAN8814 fixes/PTP | `micrel` (built in) |
+| 0020 | net: dsa: microchip: LAN9645x switch driver | `mchp-lan9645x` |
+| 0025 | phy: microchip: lan9645x_serdes: add missing `MODULE_DEVICE_TABLE` | Fixes a BSP bug: without it the SerDes module is never autoloaded. |
+
+DT binding documentation for each new or changed driver is in the same
+patch as the driver (`Documentation/devicetree/bindings/...`).
+
+### Board support (written locally)
+
+| # | Patch | Notes |
+|---|---|---|
+| 0021 | overlays: `cm4-poe8-lan9645x` | Switch on SPI0, OIC IRQ, CPU port, QSGMII LAN8814. See section 6. |
+| 0022 | arm64: configs: `poe8_lan9645x.config` | Config fragment applied on top of `bcm2711_defconfig`. See section 5. |
+| 0023 | ARM: dts: bcm2711-rpi-ds: `sd_ddr_3v3` dtparam | Lets `config.txt` remove `mmc-ddr-3_3v` from emmc2. |
+| 0024 | overlays: `cm4-emmc2-hs200` | emmc2 as in upstream `bcm2711-rpi-cm4-io`: 8-bit, 1.8V, HS200. |
+
+### Microchip pre-patches (already in the BSP tree used as the source)
+
+* *mdhardeman patch for cpu port queue lockup*: fixes a switch lockup
+  when the CPU conduit port goes down with a frame queued towards the CPU.
+  It is included in 0020.
+* *Fixed data pointer increment in micrel phy lanphy_write_reg_data*:
+  6.18.y stable already has the identical fix (`9447ddd8b924`). The two
+  merged into a single `data++`, verified, in 0019.
+
+## 2. How the port was done
+
+* `bsp-6.18-2026.09` is based on Linux 6.18.36, and `rpi-6.18.y` (6.18.65)
+  contains 6.18.36. So the Microchip changes were taken as
+  `git diff v6.18.36-merge..bsp` per file group, using merge base
+  `275d294b2b24`. They were applied with `git apply -3`, so the
+  6.18.37–6.18.65 stable fixes in the same files were kept.
+* Patches are grouped by subsystem, not as the BSP's ~460 individual
+  commits. Each commit message lists the BSP commits it was built from.
+* Only what LAN9645x needs (or what is LAN9645x-specific) was taken. Core
+  networking changes were selected by checking which new symbols the
+  LAN9645x driver and tag driver actually use.
+* Conflicts resolved during the port:
+  * `include/linux/if_bridge.h`: stable turned the bridge flags into an
+    enum. The MRP prototypes were inserted ahead of it.
+  * `vcap_api.c`: stable 6.18.y carries "net: microchip: vcap: fix races
+    on the shared Super VCAP block" (upstream `d7a8d500d7e4`). It replaces
+    the per-instance `admin->lock` with one `vcap_control` lock behind
+    `vcap_lock()`/`vcap_unlock()`. All new BSP VCAP code and the LAN9645x
+    VCAP glue were converted to that scheme (`admin->vctrl` back-pointer,
+    `mutex_init(&ctrl->lock)`). The resulting code was checked for nested
+    locking; there is none.
+
+## 3. Deliberate differences from the Microchip BSP
+
+| Area | BSP | This tree | Reason |
+|---|---|---|---|
+| `skbuff.h`/`skbuff.c` | Carries an old "`skb_shinfo()->free`" patch | Not ported | Its rebase onto 6.18 undoes upstream's `skb_data_unref()` logic in `skb_release_data()`. Only the redundancy-info parts were taken. |
+| switchdev | Adds `SWITCHDEV_PORT_ATTR_GET` + `switchdev_*attr_get*()` | Not ported | Only used by bridge CFM (not ported). |
+| VCAP locking | per-instance `admin->lock` | stable's single `vctrl->lock` | Matches the 6.18.65 VCAP library. |
+| `MCHP_MRP` Kconfig | no dependencies | `depends on BRIDGE=y \|\| BRIDGE=n`, `select AFI` | A built-in MRP library calls into the bridge and AFI. |
+| `NET_DSA_MICROCHIP_LAN9645X` | | `+ depends on BRIDGE=y \|\| BRIDGE=n`, `HSR \|\| HSR=n` | Avoids link failures (it selects built-in MRP and calls exported HSR functions). |
+| `NET_DSA_TAG_LAN9645X` | | `+ depends on BRIDGE \|\| BRIDGE=n`, `HSR \|\| HSR=n` | The tag driver calls into bridge and HSR. |
+| `tag_lan9645x` | no `MODULE_DESCRIPTION` | added | modpost warning. |
+| `lan9645x_serdes` | no `MODULE_DEVICE_TABLE` | added (0025) | Module was never autoloaded. |
+| ethernet/microchip Makefile | `LAN966X_SWITCH_APPL` hook | dropped | Not relevant. |
+| irqchip / MFD Kconfig, Makefile | spaces in `select`s, no EOF newline | tidied | |
+| `drivers/phy/microchip/Makefile` | `:=` for each driver | `+=` | Lets more than one Microchip SerDes driver be enabled (the BSP already fixed this; kept). |
+
+## 4. What was not ported
+
+These were left out to keep the tree as close to stock Raspberry Pi as
+possible:
+
+* Bridge CFM switchdev extensions (`net/bridge/br_cfm*`, `br_netlink.c`,
+  `br_private.h`, CFM UAPI in `if_bridge.h`/`if_link.h`/`rtnetlink.h`,
+  `cfm_bridge.h`). Only used by lan966x/sparx5.
+* lan966x, sparx5, lan969x switch drivers and their PCI/MFD glue, DPLL MFDs,
+  Jaguar2/Ocelot PCI MFDs, FDMA PCI.
+* Unrelated BSP PHY changes (marvell, mxl-gpy, mscc, microchip_t1s, sfp).
+* `of: dynamic` changes, the `irq_chip_regs::polarity` revert,
+  `irq-mscc-ocelot` changes, AT91/LAN966x SoC platform support.
+* Microchip's own `arm64` `bcm2711_defconfig` changes. The stock RPi
+  `bcm2711_defconfig` is unchanged; see section 5.
+
+## 5. Kernel configuration
+
+The stock `arch/arm64/configs/bcm2711_defconfig` is **unchanged**. The board
+configuration is a fragment applied on top of it:
+
+```sh
+make ARCH=arm64 bcm2711_defconfig poe8_lan9645x.config
+```
+
+`arch/arm64/configs/poe8_lan9645x.config`, effect relative to stock:
+
+| Option | Stock | PoE8 | Why |
+|---|---|---|---|
+| `LOCALVERSION` | `"-v8"` | `"-ipifonypoe-v8"` | Custom release tag |
+| `IPV6` | m | **y** | Required for a built-in bridge (`BRIDGE depends on IPV6 \|\| IPV6=n`) |
+| `BRIDGE` | m | **y** | The built-in MRP library calls into the bridge |
+| `LLC`, `STP` | m | **y** | Selected by the built-in bridge |
+| `NET_DSA` | m | **y** | Requested built in |
+| `HSR` | n | **y** | HSR/PRP offload |
+| `BRIDGE_MRP` | n | y | MRP offload |
+| `NET_SWITCHDEV`, `DCB`, `PTP_1588_CLOCK` | | y | Offload infrastructure |
+| `NET_SCH_CBS`, `NET_SCH_ETS`, `NET_SCH_TAPRIO`, `NET_ACT_VLAN`, `NET_ACT_GATE` | n | m | QoS/TSN offloads |
+| `VCAP`, `AFI`, `MCHP_MRP` | n | y | Microchip switchcore libraries (bool) |
+| `NET_DSA_TAG_LAN9645X`, `NET_DSA_MICROCHIP_LAN9645X` | n | m | Switch |
+| `MFD_MICROCHIP_LAN9645X_SPI`, `LAN9645X_OIC`, `PINCTRL_OCELOT`, `PINCTRL_MICROCHIP_SGPIO`, `PHY_LAN9645X_SERDES`, `MDIO_MSCC_MIIM`, `I2C_DESIGNWARE_PLATFORM`, `SFP` | n | m | Switch child devices |
+| `MICREL_PHY` | y | y | (Already built in.) LAN9645x internal PHYs + LAN8814 |
+
+Run `scripts/diffconfig` between a stock and a PoE8 `.config` to see the
+full resolved difference. The only module-to-built-in changes are
+`BRIDGE`, `IPV6`, `LLC`, `STP` and `NET_DSA`.
+
+## 6. Device tree overlays and dtparams
+
+All overlays build into `arch/arm64/boot/dts/overlays/*.dtbo` and are
+documented in `arch/arm/boot/dts/overlays/README`.
+
+### `cm4-poe8-lan9645x`
+
+```
+dtoverlay=cm4-poe8-lan9645x[,int_pin=<gpio>][,speed=<hz>][,cs=<0|1>]
+```
+
+Topology described:
+
+* `microchip,lan9645x-spi` on SPI0 CE0 at 16 MHz (spidev disabled)
+* LAN9645x OIC (`microchip,lan9645x-oic`) with its output on LAN9645x
+  `GPIO_33` (function `irq0`) to CM4 GPIO 25, active low, pull-up
+* `pinctrl@4028`, MIIM0 `mdio@4098` (LAN8814 at addresses 0–3, pins
+  `GPIO_28/29`), MIIM1 `mdio@40bc` (internal CuPHYs at addresses 1–5),
+  SerDes, switch
+* Switch ports: 0–3 internal CuPHY (`lan1`..`lan4`); **4 = CPU port**
+  (internal CuPHY 4 ↔ CM4 PHY, `ethernet = <&genet>`); 5–8 QSGMII via
+  SerDes6G(0) to LAN8814 (`lan5`..`lan8`)
+
+**Important:** the LAN9645x MFD matches the MIIM nodes by `reg`
+(`use_of_reg`: 0x4098, 0x40bc; SGPIO 0x40d4). The BSP EVB DTS and the
+binding examples use `reg = <0>`, which would leave the MDIO buses unbound.
+The overlay uses the real offsets.
+
+**The board wiring above is assumed, not taken from the schematic.**
+Check it before relying on the overlay (see section 10).
+
+### `cm4-emmc2-hs200` and `dtparam=sd_ddr_3v3`
+
+```
+dtoverlay=cm4-emmc2-hs200
+dtparam=sd_ddr_3v3=off      # optional, see below
+```
+
+Configures `/emmc2bus/mmc@7e340000` as in upstream `bcm2711-rpi-cm4-io`:
+`bus-width = <8>`, `vqmmc-supply = <&sd_io_1v8_reg>` (3.3/1.8V switchable,
+expander GPIO 4), `vmmc-supply = <&sd_vcc_reg>` (expander GPIO 6),
+`broken-cd`, `mmc-hs200-1_8v`, `status = "okay"`.
+
+The stock RPi CM4 DT also sets `mmc-ddr-3_3v`, and an overlay cannot
+delete a base-tree property. Patch 0023 adds the boolean base dtparam
+`sd_ddr_3v3` (default on, so stock behaviour is unchanged).
+`dtparam=sd_ddr_3v3=off` removes the property, and the node then matches
+`bcm2711-rpi-cm4-io` exactly. Without it the MMC core still selects HS200
+first; DDR at 3.3V would only be used as a fallback.
+
+## 7. Modules and load order
+
+Everything is autoloaded: udev loads modules by OF modalias, and the DSA
+core requests the tag driver (`dsa_tag:id-30`) itself. No `modules-load.d`
+entry is required. Deferred probing handles any ordering.
+
+| Module | Loaded by |
+|---|---|
+| `spi_bcm2835` | udev (SPI0) |
+| `lan9645x_spi` | udev (`microchip,lan9645x-spi`) |
+| `irq_lan9645x_oic` | udev (`microchip,lan9645x-oic`) |
+| `pinctrl_ocelot` | udev (`microchip,lan9645x-pinctrl`) |
+| `mdio_mscc_miim` | udev (`microchip,lan966x-miim`) |
+| `lan9645x_serdes` | udev (`microchip,lan9645x-serdes`), needs 0025 |
+| `mchp_lan9645x` (+ deps `sch_mqprio_lib`, `sch_taprio`) | udev (`microchip,lan9645x-switch`) |
+| `tag_lan9645x` | DSA core `request_module()` |
+
+Built in: GENET, micrel, phylink, PTP, generic PHY, DSA, bridge, HSR,
+VCAP/AFI/MRP. The MFD uses its own regmap bus, so `regmap-spi` is not
+needed. Only loaded if the matching DT nodes are added:
+`i2c_designware_*`, `pinctrl_microchip_sgpio`, `sfp`. The tc
+classifiers/actions/qdiscs load on demand.
+
+Optional explicit order, matching the probe dependencies:
+
+```
+# /etc/modules-load.d/poe8-lan9645x.conf
+spi_bcm2835
+lan9645x_spi
+irq_lan9645x_oic
+pinctrl_ocelot
+mdio_mscc_miim
+lan9645x_serdes
+tag_lan9645x
+mchp_lan9645x
+```
+
+## 8. Building
+
+Cross-compiled out of tree (the source tree is left clean):
+
+```sh
+cd mdh-linux
+make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- O=../build-mdh \
+     bcm2711_defconfig poe8_lan9645x.config
+make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- O=../build-mdh -j$(nproc) \
+     Image modules dtbs
+```
+
+Toolchain used: `aarch64-linux-gnu-gcc` 15.2.0 (Ubuntu). Add `LOCALVERSION=`
+on the command line to drop the trailing `+` that the build adds when
+building from git.
+
+To reproduce the series on a fresh `rpi-6.18.y` checkout at `16ae2649dcfa`:
+`git am ../patches/00*.patch`.
+
+## 9. Verification performed
+
+* Full `Image modules dtbs` build with the PoE8 config: no errors, no
+  warnings, no modpost errors. `uname -r` / vermagic is
+  `6.18.65-ipifonypoe-v8+`.
+* Module dependencies checked with `depmod` + `modprobe --show-depends`.
+  OF modalias resolution checked for every compatible in the overlay.
+  This found the missing SerDes `MODULE_DEVICE_TABLE` (fixed in 0025).
+* Symbols confirmed present in `vmlinux` for the built-in bridge, HSR, DSA,
+  VCAP, AFI and MRP code.
+* `cm4-poe8-lan9645x.dtbo` and `cm4-emmc2-hs200.dtbo` compiled and applied
+  to the built `bcm2711-rpi-cm4.dtb` with `fdtoverlay`. The resulting emmc2
+  node (with `mmc-ddr-3_3v` removed, as `dtparam=sd_ddr_3v3=off` does) was
+  compared with `bcm2711-rpi-cm4-io.dtb` and matched exactly apart from
+  phandle numbers.
+* The exported patch files were checked to apply in order on the base
+  and to reproduce the branch tree exactly.
+
+**Not yet done:** booting on hardware, runtime testing of the switch, and
+building each commit on its own (bisectability). `dt_binding_check` was
+not run because dtschema is not installed.
+
+## 10. Known issues, caveats and TODO
+
+* **Check the `cm4-poe8-lan9645x` wiring assumptions against the PoE8
+  schematic:** SPI bus/CS, IRQ GPIO (25) and LAN9645x IRQ pin (`GPIO_33`),
+  CPU port (switch port 4), LAN8814 MDIO bus and addresses (MIIM0, 0–3),
+  and any reset GPIO, LEDs, SGPIO, I2C or SFP that should be described.
+* **UAPI not allocated upstream:** `SO_REDUNDANCY`/`SCM_REDUNDANCY` = 85,
+  `IFLA_BRIDGE_MRP_START_TEST_BEST_MAC`, and `best_mac` in
+  `struct br_mrp_start_test`. User space that uses these (Microchip's
+  ptp4l/MRP tools) is tied to this kernel. `DSA_TAG_PROTO_LAN9645X` = 30
+  is likewise not allocated upstream.
+* **Errors in the BSP binding docs:** the `microchip,lan9645x-switch` and
+  `microchip,lan9645x` examples use the removed `LAN9645X_CU()` macro and
+  `reg = <0>` for MIIM nodes (see section 6).
+* With the stock `bcm2711_defconfig` (`BRIDGE=m`), the LAN9645x driver
+  cannot be enabled. This is by design; use the fragment.
+* `pinctrl-microchip-sgpio` holds a raw spinlock in its IRQ-type path. That
+  would be wrong over SPI, but SGPIO IRQs are not used on LAN9645x.
+* The `refs/mchp/bsp` ref in the local repo holds the fetched Microchip
+  history used for the 3-way merges. It can be deleted with
+  `git update-ref -d refs/mchp/bsp`.
