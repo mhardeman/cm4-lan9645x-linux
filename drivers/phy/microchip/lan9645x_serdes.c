@@ -657,6 +657,7 @@ static const struct of_device_id serdes_ids[] = {
 	{ .compatible = "microchip,lan9645x-serdes", .data = &lan9645x_match_data },
 	{},
 };
+MODULE_DEVICE_TABLE(of, serdes_ids);
 
 static struct platform_driver mscc_lan9645x_serdes = {
 	.probe = serdes_probe,
