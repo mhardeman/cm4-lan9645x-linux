@@ -321,8 +321,11 @@ To reproduce the series on a fresh `rpi-6.18.y` checkout at `16ae2649dcfa`:
 
 **On hardware (mdh-cm4-switch-poe-3 Rev 3.00):** the kernel boots, the
 daemon-loaded overlays probe the whole switch stack, and the ports link.
-Reboot/shutdown oopses were found and fixed in 0027; that fix is not yet
-re-tested on hardware.
+Reboot/shutdown oopses were found and fixed in 0027. With 0027 applied,
+20 consecutive reboot/shutdown cycles completed with no hangs or errors.
+The overlays can be loaded and removed at run time
+(`mdh-cm4-net-lan9645x`, then `spi0-1cs`), which exercises the driver's
+teardown path.
 
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). `dt_binding_check` was
