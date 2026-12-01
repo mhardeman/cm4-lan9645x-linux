@@ -6,6 +6,8 @@
 #include <linux/platform_device.h>
 #include <linux/phy/phy.h>
 #include <net/pkt_sched.h>
+#include <net/switchdev.h>
+#include <linux/rtnetlink.h>
 
 #include "lan9645x_main.h"
 #include "lan9645x_stats.h"
@@ -120,9 +122,22 @@ static int lan9645x_connect_tag_protocol(struct dsa_switch *ds,
 	}
 }
 
+static void lan9645x_free_irqs(struct lan9645x *lan9645x)
+{
+	while (lan9645x->num_irqs > 0)
+		devm_free_irq(lan9645x->dev,
+			      lan9645x->irqs[--lan9645x->num_irqs], lan9645x);
+}
+
 static void lan9645x_teardown(struct dsa_switch *ds)
 {
 	struct lan9645x *lan9645x = ds->priv;
+
+	/* Stop the interrupt handlers and the periodic frame-preemption work
+	 * before tearing down the state they use.
+	 */
+	lan9645x_free_irqs(lan9645x);
+	lan9645x_fp_deinit(lan9645x);
 
 	for (int port = 0; port < lan9645x->num_phys_ports; port++)
 		lan9645x_tc_flower_templates_free(lan9645x->ports[port]);
@@ -789,6 +804,7 @@ static int lan9645x_setup(struct dsa_switch *ds)
 						"lan9645x ptp irq", lan9645x);
 		if (err)
 			return dev_err_probe(dev, err, "Unable to use ptp irq");
+		lan9645x->irqs[lan9645x->num_irqs++] = lan9645x->ptp_irq;
 
 		if (lan9645x->ptp_ext_irq > 0) {
 			err = devm_request_threaded_irq(dev,
@@ -801,6 +817,8 @@ static int lan9645x_setup(struct dsa_switch *ds)
 			if (err)
 				return dev_err_probe(dev, err,
 						     "Unable to use ptp-ext irq");
+			lan9645x->irqs[lan9645x->num_irqs++] =
+				lan9645x->ptp_ext_irq;
 		}
 	}
 
@@ -814,6 +832,7 @@ static int lan9645x_setup(struct dsa_switch *ds)
 		if (err)
 			return dev_err_probe(lan9645x->dev, err,
 					     "Unable to use ana irq");
+		lan9645x->irqs[lan9645x->num_irqs++] = lan9645x->ana_irq;
 	}
 
 	lan9645x_taprio_init(lan9645x);
@@ -2711,6 +2730,18 @@ static void lan9645x_remove(struct platform_device *pdev)
 	dev_set_drvdata(&pdev->dev, NULL);
 }
 
+/* Stop everything that could run asynchronously against the switch state:
+ * interrupt handlers and the self re-arming periodic works.
+ */
+static void lan9645x_quiesce(struct lan9645x *lan9645x)
+{
+	lan9645x_free_irqs(lan9645x);
+	lan9645x_fp_deinit(lan9645x);
+	lan9645x_stats_quiesce(lan9645x);
+	lan9645x_netlink_frer_quiesce();
+	disable_delayed_work_sync(&lan9645x->hsr.proxy_refresh_work);
+}
+
 static void lan9645x_shutdown(struct platform_device *pdev)
 {
 	struct lan9645x *lan9645x = dev_get_drvdata(&pdev->dev);
@@ -2719,6 +2750,24 @@ static void lan9645x_shutdown(struct platform_device *pdev)
 		return;
 
 	dsa_switch_shutdown(lan9645x->ds);
+
+	/* Clearing drvdata below turns a later .remove into a no-op, as DSA
+	 * requires after dsa_switch_shutdown(). The switch is still removed
+	 * though: spi-bcm2835 unregisters its controller on shutdown, which
+	 * unbinds the LAN9645x MFD and its children, and devres then frees
+	 * this driver's state without .teardown having run. So nothing may be
+	 * left that can run afterwards:
+	 *  - process the switchdev operations deferred while
+	 *    dsa_switch_shutdown() closed the ports (e.g. bridge STP state
+	 *    changes), while the switch is still accessible;
+	 *  - stop the IRQ handlers and periodic works.
+	 */
+	rtnl_lock();
+	switchdev_deferred_process();
+	rtnl_unlock();
+
+	if (lan9645x->ds->setup)
+		lan9645x_quiesce(lan9645x);
 
 	dev_set_drvdata(&pdev->dev, NULL);
 }

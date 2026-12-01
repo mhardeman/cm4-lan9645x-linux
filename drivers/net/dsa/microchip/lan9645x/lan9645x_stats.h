@@ -248,6 +248,7 @@ void lan9645x_stats_clear_counters(struct lan9645x *lan9645x,
 				   enum lan9645x_view_stat_type type, int idx);
 int lan9645x_stats_init(struct lan9645x *lan9645x);
 void lan9645x_stats_deinit(struct lan9645x *lan9645x);
+void lan9645x_stats_quiesce(struct lan9645x *lan9645x);
 void lan9645x_stats_get_strings(struct lan9645x *lan9645x, int port,
 				u32 stringset, u8 *data);
 void lan9645x_stats_add_cnt(u64 *cnt, u32 val);
