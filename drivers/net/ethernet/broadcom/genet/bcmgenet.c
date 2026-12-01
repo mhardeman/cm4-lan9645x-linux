@@ -61,6 +61,22 @@
 /* RX buffer plus the skb_shared_info napi_build_skb() places behind it */
 #define GENET_RX_BUF_SIZE	SKB_HEAD_ALIGN(RX_BUF_LENGTH)
 
+/* Largest frame (including FCS) that still fits a single RX buffer next
+ * to the 64B status block and the 2 alignment bytes, with the usual 8
+ * bytes of slack. Larger frames would be split across descriptors, which
+ * this driver does not reassemble. With RX_BUF_LENGTH = 2048 this is 1974
+ * bytes on the wire, i.e. an MTU of 1952 with a VLAN tag present.
+ */
+#define ENET_MAX_FRAME_LEN	(RX_BUF_LENGTH - ENET_RSB_LEN - \
+				 ENET_RX_ALIGN_LEN - ENET_PAD)
+#define ENET_MAX_MTU		(ENET_MAX_FRAME_LEN - ETH_HLEN - VLAN_HLEN - \
+				 ETH_FCS_LEN)
+
+/* RBUF_PKT_RDY_THLD value covering ENET_MAX_FRAME_LEN: units of 16 bytes,
+ * rounded up to the 256-byte burst size.
+ */
+#define ENET_PKT_RDY_THLD	(ALIGN(ENET_MAX_FRAME_LEN, 256) / 16)
+
 /* Tx/Rx DMA register offset, skip 256 descriptors */
 #define WORDS_PER_BD(p)		(p->hw_params->words_per_bd)
 #define DMA_DESC_SIZE		(WORDS_PER_BD(priv) * sizeof(u32))
@@ -2648,7 +2664,7 @@ static void init_umac(struct bcmgenet_priv *priv)
 			     UMAC_MIB_CTRL);
 	bcmgenet_umac_writel(priv, 0, UMAC_MIB_CTRL);
 
-	bcmgenet_umac_writel(priv, ENET_MAX_MTU_SIZE, UMAC_MAX_FRAME_LEN);
+	bcmgenet_umac_writel(priv, ENET_MAX_FRAME_LEN, UMAC_MAX_FRAME_LEN);
 
 	/* init tx registers, enable TSB */
 	reg = bcmgenet_tbuf_ctrl_get(priv);
@@ -2659,6 +2675,12 @@ static void init_umac(struct bcmgenet_priv *priv)
 	reg = bcmgenet_rbuf_readl(priv, RBUF_CTRL);
 	reg |= RBUF_ALIGN_2B | RBUF_64B_EN;
 	bcmgenet_rbuf_writel(priv, reg, RBUF_CTRL);
+
+	/* Make sure the RBUF only signals a packet once it is complete, up to
+	 * the largest frame we advertise; otherwise anything longer than the
+	 * reset-default threshold arrives as SOP-without-EOP and is dropped.
+	 */
+	bcmgenet_rbuf_writel(priv, ENET_PKT_RDY_THLD, RBUF_PKT_RDY_THLD);
 
 	/* enable rx checksumming */
 	reg = bcmgenet_rbuf_readl(priv, RBUF_CHK_CTRL);
@@ -2757,7 +2779,7 @@ static void bcmgenet_init_tx_ring(struct bcmgenet_priv *priv,
 
 	/* Set flow period for ring != 0 */
 	if (index)
-		flow_period_val = ENET_MAX_MTU_SIZE << 16;
+		flow_period_val = ENET_MAX_FRAME_LEN << 16;
 
 	bcmgenet_tdma_ring_writel(priv, index, 0, TDMA_PROD_INDEX);
 	bcmgenet_tdma_ring_writel(priv, index, 0, TDMA_CONS_INDEX);
@@ -4070,6 +4092,15 @@ static int bcmgenet_probe(struct platform_device *pdev)
 	priv->autoneg_pause = 1;
 	priv->tx_pause = 1;
 	priv->rx_pause = 1;
+
+	/* No ndo_change_mtu: the UniMAC and RBUF are programmed for
+	 * ENET_MAX_FRAME_LEN once in init_umac(), so any MTU up to
+	 * ENET_MAX_MTU is accepted by the generic dev_set_mtu() path.
+	 * Enough headroom for a DSA conduit (e.g. 44-byte LAN9645x NPI
+	 * tag on top of a 1500-byte user-port MTU).
+	 */
+	dev->min_mtu = ETH_MIN_MTU;
+	dev->max_mtu = ENET_MAX_MTU;
 
 	SET_NETDEV_DEV(dev, &pdev->dev);
 	dev_set_drvdata(&pdev->dev, dev);
