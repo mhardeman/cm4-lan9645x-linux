@@ -1098,18 +1098,6 @@ Load:   dtoverlay=cm4-emmc2-hs200
 Params: <None>
 
 
-Name:   cm4-poe8-lan9645x
-Info:   CM4 PoE8 carrier: Microchip LAN9645x Ethernet switch managed over
-        SPI0, using the CM4 Ethernet (GENET) as the DSA CPU conduit on switch
-        port 4, internal copper PHYs on ports 0-3 and a LAN8814 quad PHY in
-        QSGMII mode on ports 5-8.
-Load:   dtoverlay=cm4-poe8-lan9645x,<param>=<val>
-Params: int_pin                 GPIO used for the LAN9645x interrupt output
-                                (default 25)
-        speed                   SPI bus speed (default 16000000)
-        cs                      SPI bus Chip Select (default 0)
-
-
 Name:   cma
 Info:   Set custom CMA sizes, only use if you know what you are doing, might
         clash with other overlays like vc4-fkms-v3d and vc4-kms-v3d.
@@ -3758,6 +3746,18 @@ Params: addr                    I2C bus address of device, for devices with
         mcp3426                 The device is an MCP3426
         mcp3427                 The device is an MCP3427
         mcp3428                 The device is an MCP3428
+
+
+Name:   mdh-cm4-net-lan9645x
+Info:   mdh-cm4-switch-poe-3 (Rev 3.00) CM4 carrier: Microchip LAN96459
+        switch managed over SPI0 CE0 (DSA, CM4 Ethernet/GENET as the conduit
+        on switch port 0) with a LAN8814 quad PHY in QSGMII mode on switch
+        ports 5-8. The board's daemon loads it at run time, after the switch
+        power, clock and reset have been sequenced, and after "spi0-1cs
+        cs0_pin=8"; it must not be loaded from config.txt. Remove it before
+        removing spi0-1cs. See the comments in the overlay source.
+Load:   dtoverlay=mdh-cm4-net-lan9645x (at run time only)
+Params: <None>
 
 
 Name:   media-center
