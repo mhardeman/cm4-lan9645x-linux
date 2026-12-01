@@ -16,6 +16,7 @@
 		sd = <&emmc2>,"status";
 
 		sd_poll_once = <&emmc2>, "non-removable?";
+		sd_ddr_3v3 = <&emmc2>, "mmc-ddr-3_3v?";
 		spi_dma4 = <&spi0>, "dmas:0=", <&dma40>,
 			   <&spi0>, "dmas:8=", <&dma40>;
 		i2s_dma4 = <&i2s>, "dmas:0=", <&dma40>,
