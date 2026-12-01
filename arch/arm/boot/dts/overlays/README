@@ -1081,6 +1081,18 @@ Params: i2c0-gpio0              Use GPIOs 0&1 for i2c0
         i2c10-gpio44            Use GPIOs 44&45 for i2c0
 
 
+Name:   cm4-poe8-lan9645x
+Info:   CM4 PoE8 carrier: Microchip LAN9645x Ethernet switch managed over
+        SPI0, using the CM4 Ethernet (GENET) as the DSA CPU conduit on switch
+        port 4, internal copper PHYs on ports 0-3 and a LAN8814 quad PHY in
+        QSGMII mode on ports 5-8.
+Load:   dtoverlay=cm4-poe8-lan9645x,<param>=<val>
+Params: int_pin                 GPIO used for the LAN9645x interrupt output
+                                (default 25)
+        speed                   SPI bus speed (default 16000000)
+        cs                      SPI bus Chip Select (default 0)
+
+
 Name:   cma
 Info:   Set custom CMA sizes, only use if you know what you are doing, might
         clash with other overlays like vc4-fkms-v3d and vc4-kms-v3d.

@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Overlay for the Raspberry Pi CM4 "PoE8" carrier board:
+ *  - Microchip LAN9645x (e.g. LAN96459) Ethernet switch managed over SPI0
+ *  - BCM GENET (via the CM4's on-module PHY) as the DSA CPU conduit,
+ *    connected to one of the LAN9645x internal copper PHY ports
+ *  - Microchip LAN8814 quad PHY attached to the LAN9645x SerDes in QSGMII
+ *    mode (switch ports 5-8), managed through the LAN9645x MIIM0 controller
+ *
+ * BOARD ASSUMPTIONS (verify against the PoE8 schematic):
+ *  - LAN9645x SPI on SPI0 CE0 (param "cs"), 16 MHz (param "speed")
+ *  - LAN9645x OIC interrupt output is LAN9645x GPIO_33 (function irq0),
+ *    wired to CM4 GPIO 25, active low (param "int_pin")
+ *  - Switch port 4 (internal CuPHY 4) is the link to the CM4 PHY, i.e.
+ *    the DSA CPU port; ports 0-3 are front-panel CuPHY ports
+ *  - LAN8814 on LAN9645x MIIM0 (GPIO_28/29), PHY addresses 0-3
+ *
+ * Requires: CONFIG_MFD_MICROCHIP_LAN9645X_SPI, CONFIG_LAN9645X_OIC,
+ * CONFIG_PINCTRL_OCELOT, CONFIG_MDIO_MSCC_MIIM, CONFIG_PHY_LAN9645X_SERDES,
+ * CONFIG_NET_DSA_MICROCHIP_LAN9645X, CONFIG_NET_DSA_TAG_LAN9645X,
+ * CONFIG_MICREL_PHY (see arch/arm64/configs/poe8_lan9645x.config).
+ */
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/phy/phy-lan9645x-serdes.h>
+
+/ {
+	compatible = "brcm,bcm2711";
+
+	fragment@0 {
+		target = <&spidev0>;
+		__overlay__ {
+			status = "disabled";
+		};
+	};
+
+	fragment@1 {
+		target = <&spidev1>;
+		__dormant__ {
+			status = "disabled";
+		};
+	};
+
+	fragment@2 {
+		target = <&gpio>;
+		__overlay__ {
+			lan9645x_int_pins: lan9645x_int_pins {
+				brcm,pins = <25>;
+				brcm,function = <0>; /* in */
+				brcm,pull = <2>; /* up */
+			};
+		};
+	};
+
+	fragment@3 {
+		target-path = "/";
+		__overlay__ {
+			lan9645x_clock: lan9645x-clock {
+				compatible = "fixed-clock";
+				#clock-cells = <0>;
+				clock-frequency = <165625000>;
+			};
+		};
+	};
+
+	fragment@4 {
+		target = <&spi0>;
+		__overlay__ {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			lan9645x_soc: lan9645x@0 {
+				compatible = "microchip,lan9645x-spi";
+				reg = <0>; /* CE0 */
+				spi-max-frequency = <16000000>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "okay";
+
+				lan9645x_irq: interrupt-controller@52001c {
+					compatible = "microchip,lan9645x-oic";
+					reg = <0>;
+					reg-names = "cpu_intr";
+					pinctrl-names = "default";
+					pinctrl-0 = <&lan9645x_irq0_pins>;
+					microchip,dst_target = <2>;
+					microchip,drv_mode = <1>;
+					interrupt-controller;
+					#interrupt-cells = <1>;
+					interrupt-parent = <&gpio>;
+					interrupts = <25 IRQ_TYPE_LEVEL_LOW>;
+					interrupt-names = "external-irq";
+				};
+
+				lan9645x_gpio: pinctrl@4028 {
+					compatible = "microchip,lan9645x-pinctrl";
+					reg = <0>;
+					reg-names = "gcb_gpio";
+					gpio-controller;
+					#gpio-cells = <2>;
+					gpio-ranges = <&lan9645x_gpio 0 0 44>;
+
+					lan9645x_irq0_pins: irq0-pins {
+						pins = "GPIO_33";
+						function = "irq0";
+					};
+
+					lan9645x_miim0_pins: miim0-pins {
+						pins = "GPIO_28", "GPIO_29";
+						function = "miim";
+					};
+				};
+
+				/* External MDIO (MIIM0): LAN8814 QSGMII quad PHY.
+				 * reg must be 0x4098 for the MFD to bind this node.
+				 */
+				mdio@4098 {
+					compatible = "microchip,lan966x-miim";
+					reg = <0x4098>;
+					reg-names = "gcb_miim0";
+					#address-cells = <1>;
+					#size-cells = <0>;
+					pinctrl-names = "default";
+					pinctrl-0 = <&lan9645x_miim0_pins>;
+
+					lan8814_0: ethernet-phy@0 {
+						reg = <0>;
+					};
+
+					lan8814_1: ethernet-phy@1 {
+						reg = <1>;
+					};
+
+					lan8814_2: ethernet-phy@2 {
+						reg = <2>;
+					};
+
+					lan8814_3: ethernet-phy@3 {
+						reg = <3>;
+					};
+				};
+
+				/* Internal MDIO (MIIM1): LAN9645x internal CuPHYs.
+				 * reg must be 0x40bc for the MFD to bind this node.
+				 */
+				mdio@40bc {
+					compatible = "microchip,lan966x-miim";
+					reg = <0x40bc>;
+					reg-names = "gcb_miim1", "phy";
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					cuphy0: ethernet-phy@1 {
+						reg = <1>;
+						interrupts-extended = <&lan9645x_irq 12>;
+					};
+
+					cuphy1: ethernet-phy@2 {
+						reg = <2>;
+						interrupts-extended = <&lan9645x_irq 13>;
+					};
+
+					cuphy2: ethernet-phy@3 {
+						reg = <3>;
+						interrupts-extended = <&lan9645x_irq 14>;
+					};
+
+					cuphy3: ethernet-phy@4 {
+						reg = <4>;
+						interrupts-extended = <&lan9645x_irq 15>;
+					};
+
+					cuphy4: ethernet-phy@5 {
+						reg = <5>;
+						interrupts-extended = <&lan9645x_irq 16>;
+					};
+				};
+
+				lan9645x_serdes: serdes@b0000 {
+					compatible = "microchip,lan9645x-serdes";
+					reg = <0>, <0>;
+					reg-names = "hsio", "chip_top";
+					#phy-cells = <2>;
+				};
+
+				lan9645x_switch: ethernet-switch@1 {
+					compatible = "microchip,lan9645x-switch";
+					reg = <0>, <0>, <0>, <0>, <0>, <0>, <0>, <0>,
+					      <0>, <0>, <0>, <0>, <0>, <0>, <0>, <0>,
+					      <0>, <0>, <0>, <0>, <0>, <0>, <0>, <0>,
+					      <0>, <0>, <0>, <0>, <0>, <0>, <0>, <0>,
+					      <0>, <0>, <0>, <0>, <0>, <0>;
+					reg-names = "org", "gcb", "qs", "ptp", "chip_top",
+						    "tas", "rew", "vcap", "vcap1", "vcap2",
+						    "mep", "sys", "hsio", "dev", "dev1",
+						    "dev2", "dev3", "dev4", "dev5", "dev6",
+						    "dev7", "dev8", "uvov", "qsys", "afi",
+						    "ana", "irom", "iram", "erom_i2c",
+						    "erom_spi", "cuphy", "uart", "i2c",
+						    "i2c1", "timers", "cpu", "otp", "wdt";
+					interrupts-extended = <&lan9645x_irq 27>,
+							      <&lan9645x_irq 26>,
+							      <&lan9645x_irq 17>;
+					interrupt-names = "lan9645x-ptp",
+							  "lan9645x-ptp-ext",
+							  "lan9645x-ana";
+
+					ethernet-ports {
+						#address-cells = <1>;
+						#size-cells = <0>;
+
+						port@0 {
+							reg = <0>;
+							label = "lan1";
+							phy-mode = "gmii";
+							phy-handle = <&cuphy0>;
+						};
+
+						port@1 {
+							reg = <1>;
+							label = "lan2";
+							phy-mode = "gmii";
+							phy-handle = <&cuphy1>;
+						};
+
+						port@2 {
+							reg = <2>;
+							label = "lan3";
+							phy-mode = "gmii";
+							phy-handle = <&cuphy2>;
+						};
+
+						port@3 {
+							reg = <3>;
+							label = "lan4";
+							phy-mode = "gmii";
+							phy-handle = <&cuphy3>;
+						};
+
+						/* DSA CPU port: CuPHY 4 <-> CM4 on-module PHY */
+						port@4 {
+							reg = <4>;
+							phy-mode = "gmii";
+							phy-handle = <&cuphy4>;
+							ethernet = <&genet>;
+						};
+
+						port@5 {
+							reg = <5>;
+							label = "lan5";
+							phy-mode = "qsgmii";
+							phy-handle = <&lan8814_0>;
+							phys = <&lan9645x_serdes 5 LAN9645X_SERDES6G(0)>;
+						};
+
+						port@6 {
+							reg = <6>;
+							label = "lan6";
+							phy-mode = "qsgmii";
+							phy-handle = <&lan8814_1>;
+							phys = <&lan9645x_serdes 6 LAN9645X_SERDES6G(0)>;
+						};
+
+						port@7 {
+							reg = <7>;
+							label = "lan7";
+							phy-mode = "qsgmii";
+							phy-handle = <&lan8814_2>;
+							phys = <&lan9645x_serdes 7 LAN9645X_SERDES6G(0)>;
+						};
+
+						port@8 {
+							reg = <8>;
+							label = "lan8";
+							phy-mode = "qsgmii";
+							phy-handle = <&lan8814_3>;
+							phys = <&lan9645x_serdes 8 LAN9645X_SERDES6G(0)>;
+						};
+					};
+				};
+			};
+		};
+	};
+
+	__overrides__ {
+		int_pin = <&lan9645x_irq>, "interrupts:0",
+			  <&lan9645x_int_pins>, "brcm,pins:0";
+		speed   = <&lan9645x_soc>, "spi-max-frequency:0";
+		cs      = <&lan9645x_soc>, "reg:0",
+			  <0>, "!0=1";
+	};
+};
