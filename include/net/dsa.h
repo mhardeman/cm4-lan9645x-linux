@@ -9,6 +9,7 @@
 
 #include <linux/if.h>
 #include <linux/if_ether.h>
+#include <linux/if_hsr.h>
 #include <linux/list.h>
 #include <linux/notifier.h>
 #include <linux/timer.h>
@@ -21,6 +22,8 @@
 #include <linux/phylink.h>
 #include <net/devlink.h>
 #include <net/switchdev.h>
+#include <net/pkt_cls.h>
+#include <linux/dcbnl.h>
 
 struct dsa_8021q_context;
 struct tc_action;
@@ -233,6 +236,7 @@ struct dsa_bridge {
 	struct net_device *dev;
 	unsigned int num;
 	bool tx_fwd_offload;
+	bool mrouter;
 	refcount_t refcount;
 };
 
@@ -301,6 +305,7 @@ struct dsa_port {
 	netdevice_tracker	conduit_tracker;
 	struct dsa_lag		*lag;
 	struct net_device	*hsr_dev;
+	u8			hsr_port_type;
 
 	struct list_head list;
 
@@ -747,6 +752,11 @@ static inline struct net_device *dsa_port_to_conduit(const struct dsa_port *dp)
 	return dp->cpu_dp->conduit;
 }
 
+static inline bool dsa_port_is_hsr_interlink(const struct dsa_port *dp)
+{
+	return dp->hsr_dev && dp->hsr_port_type == HSR_PT_INTERLINK;
+}
+
 static inline
 struct net_device *dsa_port_to_bridge_port(const struct dsa_port *dp)
 {
@@ -958,6 +968,16 @@ struct dsa_switch_ops {
 				     const u8 *sel, int nsel);
 	int	(*port_get_apptrust)(struct dsa_switch *ds, int port, u8 *sel,
 				     int *nsel);
+	int	(*port_get_pcp_dei_prio)(struct dsa_switch *ds, int port,
+					 u8 pcp, u8 dei);
+	int	(*port_add_pcp_dei_prio)(struct dsa_switch *ds, int port,
+					 u8 pcp, u8 dei, u8 prio);
+	int	(*port_del_pcp_dei_prio)(struct dsa_switch *ds, int port,
+					 u8 pcp, u8 dei, u8 prio);
+	int	(*port_getpfc)(struct dsa_switch *ds, int port,
+			       struct ieee_pfc *pfc);
+	int	(*port_setpfc)(struct dsa_switch *ds, int port,
+			       struct ieee_pfc *pfc);
 
 	/*
 	 * Suspend and resume
@@ -1083,6 +1103,11 @@ struct dsa_switch_ops {
 	int	(*port_mdb_del)(struct dsa_switch *ds, int port,
 				const struct switchdev_obj_port_mdb *mdb,
 				struct dsa_db db);
+	int	(*port_mrouter_set)(struct dsa_switch *ds, int port,
+				    bool mrouter, struct dsa_db db);
+	int	(*port_mc_disabled_set)(struct dsa_switch *ds, int port,
+				       bool mc_disabled, struct dsa_db db);
+
 	/*
 	 * RXNFC
 	 */
@@ -1100,6 +1125,12 @@ struct dsa_switch_ops {
 				  struct flow_cls_offload *cls, bool ingress);
 	int	(*cls_flower_stats)(struct dsa_switch *ds, int port,
 				    struct flow_cls_offload *cls, bool ingress);
+	int	(*cls_flower_tmplt_create)(struct dsa_switch *ds, int port,
+					   struct flow_cls_offload *cls,
+					   bool ingress);
+	int	(*cls_flower_tmplt_destroy)(struct dsa_switch *ds, int port,
+					    struct flow_cls_offload *cls,
+					    bool ingress);
 	int	(*port_mirror_add)(struct dsa_switch *ds, int port,
 				   struct dsa_mall_mirror_tc_entry *mirror,
 				   bool ingress, struct netlink_ext_ack *extack);
@@ -1110,6 +1141,11 @@ struct dsa_switch_ops {
 	void	(*port_policer_del)(struct dsa_switch *ds, int port);
 	int	(*port_setup_tc)(struct dsa_switch *ds, int port,
 				 enum tc_setup_type type, void *type_data);
+	int (*cls_matchall_goto_add)(struct dsa_switch *ds, int port,
+				     struct tc_cls_matchall_offload *cls,
+				     bool ingress);
+	void (*cls_matchall_goto_del)(struct dsa_switch *ds, int port,
+				      struct tc_cls_matchall_offload *cls);
 
 	/*
 	 * Cross-chip operations
@@ -1142,6 +1178,8 @@ struct dsa_switch_ops {
 				 struct sk_buff *skb);
 	bool	(*port_rxtstamp)(struct dsa_switch *ds, int port,
 				 struct sk_buff *skb, unsigned int type);
+	bool	(*port_rxtstamp_all)(struct dsa_switch *ds, int port,
+				     struct sk_buff *skb, unsigned int type);
 
 	/* Devlink parameters, etc */
 	int	(*devlink_param_get)(struct dsa_switch *ds, u32 id,
@@ -1215,10 +1253,21 @@ struct dsa_switch_ops {
 				 struct netlink_ext_ack *extack);
 	int	(*port_hsr_leave)(struct dsa_switch *ds, int port,
 				  struct net_device *hsr);
+	int	(*port_hsr_dan_node_add)(struct dsa_switch *ds, int port,
+					 const struct switchdev_obj_node_hsr *hsr_node);
+	int	(*port_hsr_dan_node_del)(struct dsa_switch *ds, int port,
+					 const struct switchdev_obj_node_hsr *hsr_node);
+
+	int	(*port_xmit_redundancy_src)(struct dsa_switch *ds, int port,
+					    struct sk_buff *skb);
+	void	(*port_set_rcv_redundancy_info)(struct dsa_switch *ds, int port,
+						struct sk_buff *skb);
 
 	/*
 	 * MRP integration
 	 */
+	void	(*port_mrp_update_br_mac)(struct dsa_switch *ds, int port,
+					  const unsigned char *addr);
 	int	(*port_mrp_add)(struct dsa_switch *ds, int port,
 				const struct switchdev_obj_mrp *mrp);
 	int	(*port_mrp_del)(struct dsa_switch *ds, int port,
@@ -1227,6 +1276,23 @@ struct dsa_switch_ops {
 					  const struct switchdev_obj_ring_role_mrp *mrp);
 	int	(*port_mrp_del_ring_role)(struct dsa_switch *ds, int port,
 					  const struct switchdev_obj_ring_role_mrp *mrp);
+	int	(*port_mrp_role)(struct dsa_switch *ds, int port, u8 mrp_port_role);
+	int	(*port_mrp_add_ring_test)(struct dsa_switch *ds, int port,
+					  const struct switchdev_obj_ring_test_mrp *mrp);
+	int	(*port_mrp_del_ring_test)(struct dsa_switch *ds, int port,
+					  const struct switchdev_obj_ring_test_mrp *mrp);
+	int	(*port_mrp_add_ring_state)(struct dsa_switch *ds, int port,
+					   const struct switchdev_obj_ring_state_mrp *mrp);
+	int	(*port_mrp_add_in_ring_test)(struct dsa_switch *ds, int port,
+					     const struct switchdev_obj_in_test_mrp *mrp);
+	int	(*port_mrp_del_in_ring_test)(struct dsa_switch *ds, int port,
+					     const struct switchdev_obj_in_test_mrp *mrp);
+	int	(*port_mrp_add_in_ring_role)(struct dsa_switch *ds, int port,
+					     const struct switchdev_obj_in_role_mrp *mrp);
+	int	(*port_mrp_del_in_ring_role)(struct dsa_switch *ds, int port,
+					     const struct switchdev_obj_in_role_mrp *mrp);
+	int	(*port_mrp_add_in_ring_state)(struct dsa_switch *ds, int port,
+					      const struct switchdev_obj_in_state_mrp *mrp);
 
 	/*
 	 * tag_8021q operations
@@ -1242,6 +1308,24 @@ struct dsa_switch_ops {
 					const struct net_device *conduit,
 					bool operational);
 };
+
+static inline int dsa_port_xmit_redundancy_src(struct dsa_port *dp,
+					       struct sk_buff *skb)
+{
+	if (dp->ds->ops->port_xmit_redundancy_src)
+		return dp->ds->ops->port_xmit_redundancy_src(dp->ds, dp->index,
+							     skb);
+
+	return dp->ds->num_ports;
+}
+
+static inline void dsa_port_set_rcv_redundancy_info(struct dsa_port *dp,
+						    struct sk_buff *skb)
+{
+	if (dp->ds->ops->port_set_rcv_redundancy_info)
+		dp->ds->ops->port_set_rcv_redundancy_info(dp->ds, dp->index,
+							  skb);
+}
 
 #define DSA_DEVLINK_PARAM_DRIVER(_id, _name, _type, _cmodes)		\
 	DEVLINK_PARAM_DRIVER(_id, _name, _type, _cmodes,		\
