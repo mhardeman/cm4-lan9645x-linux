@@ -25,6 +25,7 @@ dtb-$(CONFIG_ARCH_BCM2835) += bcm2710-rpi-zero-2.dtb \
 			      bcm2710-rpi-cm0.dtb \
 			      bcm2710-rpi-cm3.dtb \
 			      bcm2711-rpi-cm4.dtb \
+			      bcm2711-rpi-cm4-poe8.dtb \
 			      bcm2711-rpi-cm4s.dtb \
 			      bcm2712-rpi-5-b.dtb \
 			      bcm2712d0-rpi-5-b.dtb \
