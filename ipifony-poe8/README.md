@@ -88,6 +88,8 @@ patch as the driver (`Documentation/devicetree/bindings/...`).
 | 0023 | ARM: dts: bcm2711-rpi-ds: `sd_ddr_3v3` dtparam | Lets `config.txt` remove `mmc-ddr-3_3v` from emmc2. |
 | 0024 | overlays: `cm4-emmc2-hs200` | emmc2 as in upstream `bcm2711-rpi-cm4-io`: 8-bit, 1.8V, HS200. |
 | 0028 | overlays: replace `cm4-poe8-lan9645x` with `mdh-cm4-net-lan9645x` | The board's actual overlay (mdh-cm4-switch-poe-3 Rev 3.00), loaded at run time by the poe8 daemon. See section 6. |
+| 0030 | ARM: dts: add `bcm2711-rpi-cm4-poe8` | Stock CM4 DT without the SPI0 controller, for the run-time SPI0 overlay. See section 6. |
+| 0031 | overlays: `mdh-cm4-net-lan9645x`: create the SPI0 controller | The overlay creates the whole SPI0 controller (replacing `spi0-1cs`), so it changes no base-tree property and logs no memory-leak warnings. |
 
 ### Microchip pre-patches (already in the BSP tree used as the source)
 
@@ -207,22 +209,43 @@ pins and loading rules. In summary:
   (`lan7`, `lan8`, `lan5`, `lan6`, named after the RJ jacks)
 * CuPHY LED0 pins `GPIO_34/36/38/40`
 
+**Base device tree:** `bcm2711-rpi-cm4-poe8.dtb` (patch 0030), selected in
+`config.txt` with `device_tree=bcm2711-rpi-cm4-poe8.dtb`. It is the stock
+`bcm2711-rpi-cm4` DT minus the SPI0 controller (`spi@7e204000`), its two
+spidev children, the `spi0` alias and the `spi`/`spi_dma4` dtparams;
+nothing else differs. GPIO 7–11 stay plain inputs (hi-z) until the overlay
+is loaded. `dtparam=spi=on` and the `spi0-*cs` overlays do not work with
+this DT, by design.
+
 **Loading:** never from `config.txt`. The poe8 daemon (ipifony-poe8-go)
 sequences the switch power rail, clock and reset, then runs
-`dtoverlay spi0-1cs cs0_pin=8` and `dtoverlay mdh-cm4-net-lan9645x`. It
-removes them in reverse order. `spi0-1cs` enables `spi0`; this overlay
-does not.
+`dtoverlay mdh-cm4-net-lan9645x`. When the switch domain is powered down
+it runs `dtoverlay -r mdh-cm4-net-lan9645x`. The overlay creates the whole
+SPI0 controller node (as stock spi0 with `spi0-1cs cs0_pin=8`: GPIO 9–11
+ALT0, CE0 on GPIO 8 via `cs-gpios`) with the switch inside it.
+`spi0-1cs` is no longer used.
+
+**SPI bus number:** with no `spi0` alias, the controller gets the first
+dynamic bus number, one above the highest `spi` alias: `spi7` (the switch
+is `spi7.0`). It is the same on every load, as long as no other
+unaliased SPI controller holds bus 7. Look the device up by driver
+(`microchip-lan9645x-spi`) or DT node, not by bus number.
 
 **Important:** the LAN9645x MFD matches the MIIM nodes by `reg`
 (`use_of_reg`: 0x4098, 0x40bc; SGPIO 0x40d4). The BSP EVB DTS and the
 binding examples use `reg = <0>`, which would leave the MDIO buses unbound.
 
-**Run-time overlay warnings:** applying `spi0-1cs` and this overlay logs
-"OF: overlay: WARNING: memory leak will occur if overlay removed" for the
-properties they change on base-tree nodes: the spi0 status, cs-gpios
-and CS pins, and the spidev status. This is expected. Removal still works,
-and each apply/remove cycle leaks only those few properties (a few hundred
-bytes).
+**No overlay memory-leak warnings:** the kernel warns ("OF: overlay:
+WARNING: memory leak will occur if overlay removed") for each property
+an overlay adds or changes on a node that was in the base tree. On
+removal, such properties cannot be freed. The previous scheme
+(`spi0-1cs` plus a spidev-disable fragment, on the stock DT) logged five
+of these warnings. Every fragment of the current overlay only adds new
+nodes: the SPI0 controller under `/soc`, its pin configurations under
+`&gpio` (new node names, not the base `spi0_pins`/`spi0_cs_pins`), and
+the LAN9645x clock under `/`. The `#address-cells`/`#size-cells` it
+restates on `/soc` have the existing values, which the kernel accepts
+without applying. So nothing is logged and nothing leaks.
 
 ### `cm4-emmc2-hs200` and `dtparam=sd_ddr_3v3`
 
@@ -309,9 +332,21 @@ To reproduce the series on a fresh `rpi-6.18.y` checkout at `16ae2649dcfa`:
   This found the missing SerDes `MODULE_DEVICE_TABLE` (fixed in 0025).
 * Symbols confirmed present in `vmlinux` for the built-in bridge, HSR, DSA,
   VCAP, AFI and MRP code.
-* `mdh-cm4-net-lan9645x.dtbo` (built by Kbuild, identical to a plain
-  `dtc` build) applied with `fdtoverlay` on top of `bcm2711-rpi-cm4.dtb`
-  and `spi0-1cs.dtbo`. `cm4-emmc2-hs200.dtbo` applied to
+* `mdh-cm4-net-lan9645x.dtbo` (built by Kbuild, identical to a plain,
+  warning-free `dtc` build) applied with `fdtoverlay` on top of
+  `bcm2711-rpi-cm4-poe8.dtb`. The resulting SPI0 subtree was compared,
+  with phandles resolved to node paths, against the previous stack
+  (`bcm2711-rpi-cm4.dtb` + `spi0-1cs` + the previous overlay). It is
+  identical apart from: an explicit `interrupt-parent` (the same GIC), the
+  pin-config node names (same pins and functions), and the absence of the
+  disabled spidev nodes.
+* The overlay was checked against a simulation of the kernel's overlay
+  warning rule (`drivers/of/overlay.c`). The simulation reproduces the
+  five warnings of the previous scheme exactly, and finds none for the
+  current overlay on `bcm2711-rpi-cm4-poe8.dtb`.
+* `bcm2711-rpi-cm4-poe8.dtb` was compared with `bcm2711-rpi-cm4.dtb` at
+  source level: the only differences are the removed SPI0 node, alias,
+  labels and dtparams. `cm4-emmc2-hs200.dtbo` applied to
   `bcm2711-rpi-cm4.dtb`. The resulting emmc2
   node (with `mmc-ddr-3_3v` removed, as `dtparam=sd_ddr_3v3=off` does) was
   compared with `bcm2711-rpi-cm4-io.dtb` and matched exactly apart from
@@ -325,7 +360,8 @@ Reboot/shutdown oopses were found and fixed in 0027. With 0027 applied,
 20 consecutive reboot/shutdown cycles completed with no hangs or errors.
 The overlays can be loaded and removed at run time
 (`mdh-cm4-net-lan9645x`, then `spi0-1cs`), which exercises the driver's
-teardown path.
+teardown path. That testing used the previous scheme; patches 0030/0031
+(base DT and single combined overlay) are not yet tested on hardware.
 
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). `dt_binding_check` was
