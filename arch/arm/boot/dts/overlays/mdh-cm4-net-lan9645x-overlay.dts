@@ -237,6 +237,30 @@
 							pins = "GPIO_34", "GPIO_36", "GPIO_38", "GPIO_40";
 							function = "phy_led";
 						};
+
+						/*
+						 * Every other pin that can carry phy_led is forced
+						 * to a plain GPIO input, so no CuPHY LED signal is
+						 * routed out on a pin that is not in
+						 * lan9645x-leds-pins. These are GPIO_35-43 and
+						 * GPIO_46-50, minus the four LED pins above:
+						 *   GPIO_35/37/39/41  CuPHY 1-4 LED1, not connected
+						 *   GPIO_42/43        CuPHY 0 LEDs, not connected
+						 *   GPIO_46-50        phy_led on alt mode 2
+						 * Alt mode 0 (GPIO) with output disabled is also the
+						 * reset state. This group sets it explicitly instead
+						 * of relying on the reset. If one of these pins is
+						 * ever needed for something else, remove it here
+						 * first.
+						 */
+						lan9645x_unused_led_pins: unused-led-pins {
+							pins = "GPIO_35", "GPIO_37", "GPIO_39",
+							       "GPIO_41", "GPIO_42", "GPIO_43",
+							       "GPIO_46", "GPIO_47", "GPIO_48",
+							       "GPIO_49", "GPIO_50";
+							function = "gpio";
+							input-enable;
+						};
 					};
 
 
@@ -340,7 +364,7 @@
 								  "lan9645x-ptp-ext",
 								  "lan9645x-ana";
 						pinctrl-names = "default";
-						pinctrl-0 = <&lan9645x_leds>;
+						pinctrl-0 = <&lan9645x_leds &lan9645x_unused_led_pins>;
 
 						ethernet-ports {
 							#address-cells = <1>;
