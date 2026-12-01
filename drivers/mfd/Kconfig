@@ -2595,5 +2595,19 @@ config MFD_MAX7360
 	  additional drivers must be enabled in order to use the functionality
 	  of the device.
 
+config MFD_MICROCHIP_LAN9645X_SPI
+	tristate "Microchip LAN9645X with SPI"
+	depends on SPI && OF
+	select MFD_CORE
+	select REGMAP_SPI
+	help
+	  Multi-function device driver for a Microchip LAN9645x Ethernet
+	  switch managed by an external host over SPI. It provides the
+	  register maps used by the child devices (switch, MDIO controllers,
+	  pin controller, SerDes, interrupt controller).
+
+	  Additional drivers must be enabled in order to use the functionality
+	  of the device.
+
 endmenu
 endif
