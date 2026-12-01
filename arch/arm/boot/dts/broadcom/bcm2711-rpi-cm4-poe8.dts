@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Raspberry Pi CM4 on the mdh-cm4-switch-poe-3 (PoE8) carrier board.
+ *
+ * Identical to bcm2711-rpi-cm4 except that the SPI0 controller
+ * (spi@7e204000), its spidev children, its "spi0" alias and the "spi" and
+ * "spi_dma4" dtparams are removed. GPIO 7-11 therefore stay plain GPIO
+ * inputs (hi-z) after boot.
+ *
+ * The SPI0 bus is wired only to the LAN9645x switch, which is powered from
+ * a separate 3V3_NET rail. The mdh-cm4-net-lan9645x overlay creates the
+ * whole SPI0 controller node, with the switch inside it, at run time once
+ * that rail is up. Because the overlay only adds nodes and never changes
+ * properties of base-tree nodes, it can be applied and removed without the
+ * "OF: overlay: WARNING: memory leak will occur if overlay removed"
+ * messages, and without leaking memory.
+ *
+ * Select it in config.txt with:
+ *   device_tree=bcm2711-rpi-cm4-poe8.dtb
+ *
+ * Note: with no "spi0" alias, the run-time SPI0 controller is given a
+ * dynamic bus number (spi7 with the stock aliases), not spi0.
+ */
+
+#include "bcm2711-rpi-cm4.dts"
+
+/delete-node/ &spi0;
+
+/ {
+	aliases {
+		/delete-property/ spi0;
+	};
+
+	__overrides__ {
+		/delete-property/ spi;
+		/delete-property/ spi_dma4;
+	};
+};
