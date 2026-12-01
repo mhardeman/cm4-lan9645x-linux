@@ -44,7 +44,6 @@ dtbo-$(CONFIG_ARCH_BCM2835) += \
 	cirrus-wm5102.dtbo \
 	cm-swap-i2c0.dtbo \
 	cm4-emmc2-hs200.dtbo \
-	cm4-poe8-lan9645x.dtbo \
 	cma.dtbo \
 	crystalfontz-cfa050_pi_m.dtbo \
 	cutiepi-panel.dtbo \
@@ -187,6 +186,7 @@ dtbo-$(CONFIG_ARCH_BCM2835) += \
 	mcp3008.dtbo \
 	mcp3202.dtbo \
 	mcp342x.dtbo \
+	mdh-cm4-net-lan9645x.dtbo \
 	media-center.dtbo \
 	merus-amp.dtbo \
 	midi-uart0.dtbo \

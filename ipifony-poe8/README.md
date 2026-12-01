@@ -74,6 +74,7 @@ came from.
 | 0019 | net: phy: micrel: LAN9645x internal PHY, LAN8814 fixes/PTP | `micrel` (built in) |
 | 0020 | net: dsa: microchip: LAN9645x switch driver | `mchp-lan9645x` |
 | 0025 | phy: microchip: lan9645x_serdes: add missing `MODULE_DEVICE_TABLE` | Fixes a BSP bug: without it the SerDes module is never autoloaded. |
+| 0027 | net: dsa: lan9645x: fix use-after-free on teardown and system shutdown | Fixes BSP bugs found on hardware: the frame-preemption work was never stopped, and on reboot/poweroff `spi-bcm2835`'s shutdown removes the switch without `.teardown`. |
 
 DT binding documentation for each new or changed driver is in the same
 patch as the driver (`Documentation/devicetree/bindings/...`).
@@ -82,10 +83,11 @@ patch as the driver (`Documentation/devicetree/bindings/...`).
 
 | # | Patch | Notes |
 |---|---|---|
-| 0021 | overlays: `cm4-poe8-lan9645x` | Switch on SPI0, OIC IRQ, CPU port, QSGMII LAN8814. See section 6. |
+| 0021 | overlays: `cm4-poe8-lan9645x` | Initial template overlay with assumed wiring. Replaced by 0028. |
 | 0022 | arm64: configs: `poe8_lan9645x.config` | Config fragment applied on top of `bcm2711_defconfig`. See section 5. |
 | 0023 | ARM: dts: bcm2711-rpi-ds: `sd_ddr_3v3` dtparam | Lets `config.txt` remove `mmc-ddr-3_3v` from emmc2. |
 | 0024 | overlays: `cm4-emmc2-hs200` | emmc2 as in upstream `bcm2711-rpi-cm4-io`: 8-bit, 1.8V, HS200. |
+| 0028 | overlays: replace `cm4-poe8-lan9645x` with `mdh-cm4-net-lan9645x` | The board's actual overlay (mdh-cm4-switch-poe-3 Rev 3.00), loaded at run time by the poe8 daemon. See section 6. |
 
 ### Microchip pre-patches (already in the BSP tree used as the source)
 
@@ -187,31 +189,40 @@ full resolved difference. The only module-to-built-in changes are
 All overlays build into `arch/arm64/boot/dts/overlays/*.dtbo` and are
 documented in `arch/arm/boot/dts/overlays/README`.
 
-### `cm4-poe8-lan9645x`
+### `mdh-cm4-net-lan9645x`
 
-```
-dtoverlay=cm4-poe8-lan9645x[,int_pin=<gpio>][,speed=<hz>][,cs=<0|1>]
-```
+The overlay for the actual board, mdh-cm4-switch-poe-3 Rev 3.00. The
+source is `arch/arm/boot/dts/overlays/mdh-cm4-net-lan9645x-overlay.dts`;
+its header comment is the authoritative description of the port map,
+pins and loading rules. In summary:
 
-Topology described:
+* `microchip,lan9645x-spi` (IC1, LAN96459F) on SPI0 CE0 at 10 MHz
+* LAN9645x OIC output on LAN9645x `GPIO_33` (`irq0`) to CM4 GPIO 21,
+  active low
+* MIIM0 `mdio@4098`: LAN8814 (U18) at addresses 4–7, sharing an
+  interrupt on CM4 GPIO 25. MIIM1 `mdio@40bc`: internal CuPHYs at
+  addresses 1–5
+* Switch ports: **0 = CPU port** (CuPHY 0 ↔ CM4 PHY, `ethernet = <&genet>`);
+  1–4 CuPHY (`lan1`..`lan4`); 5–8 QSGMII via SerDes 0 to U18
+  (`lan7`, `lan8`, `lan5`, `lan6`, named after the RJ jacks)
+* CuPHY LED0 pins `GPIO_34/36/38/40`
 
-* `microchip,lan9645x-spi` on SPI0 CE0 at 16 MHz (spidev disabled)
-* LAN9645x OIC (`microchip,lan9645x-oic`) with its output on LAN9645x
-  `GPIO_33` (function `irq0`) to CM4 GPIO 25, active low, pull-up
-* `pinctrl@4028`, MIIM0 `mdio@4098` (LAN8814 at addresses 0–3, pins
-  `GPIO_28/29`), MIIM1 `mdio@40bc` (internal CuPHYs at addresses 1–5),
-  SerDes, switch
-* Switch ports: 0–3 internal CuPHY (`lan1`..`lan4`); **4 = CPU port**
-  (internal CuPHY 4 ↔ CM4 PHY, `ethernet = <&genet>`); 5–8 QSGMII via
-  SerDes6G(0) to LAN8814 (`lan5`..`lan8`)
+**Loading:** never from `config.txt`. The poe8 daemon (ipifony-poe8-go)
+sequences the switch power rail, clock and reset, then runs
+`dtoverlay spi0-1cs cs0_pin=8` and `dtoverlay mdh-cm4-net-lan9645x`. It
+removes them in reverse order. `spi0-1cs` enables `spi0`; this overlay
+does not.
 
 **Important:** the LAN9645x MFD matches the MIIM nodes by `reg`
 (`use_of_reg`: 0x4098, 0x40bc; SGPIO 0x40d4). The BSP EVB DTS and the
 binding examples use `reg = <0>`, which would leave the MDIO buses unbound.
-The overlay uses the real offsets.
 
-**The board wiring above is assumed, not taken from the schematic.**
-Check it before relying on the overlay (see section 10).
+**Run-time overlay warnings:** applying `spi0-1cs` and this overlay logs
+"OF: overlay: WARNING: memory leak will occur if overlay removed" for the
+properties they change on base-tree nodes: the spi0 status, cs-gpios
+and CS pins, and the spidev status. This is expected. Removal still works,
+and each apply/remove cycle leaks only those few properties (a few hundred
+bytes).
 
 ### `cm4-emmc2-hs200` and `dtparam=sd_ddr_3v3`
 
@@ -298,24 +309,27 @@ To reproduce the series on a fresh `rpi-6.18.y` checkout at `16ae2649dcfa`:
   This found the missing SerDes `MODULE_DEVICE_TABLE` (fixed in 0025).
 * Symbols confirmed present in `vmlinux` for the built-in bridge, HSR, DSA,
   VCAP, AFI and MRP code.
-* `cm4-poe8-lan9645x.dtbo` and `cm4-emmc2-hs200.dtbo` compiled and applied
-  to the built `bcm2711-rpi-cm4.dtb` with `fdtoverlay`. The resulting emmc2
+* `mdh-cm4-net-lan9645x.dtbo` (built by Kbuild, identical to a plain
+  `dtc` build) applied with `fdtoverlay` on top of `bcm2711-rpi-cm4.dtb`
+  and `spi0-1cs.dtbo`. `cm4-emmc2-hs200.dtbo` applied to
+  `bcm2711-rpi-cm4.dtb`. The resulting emmc2
   node (with `mmc-ddr-3_3v` removed, as `dtparam=sd_ddr_3v3=off` does) was
   compared with `bcm2711-rpi-cm4-io.dtb` and matched exactly apart from
   phandle numbers.
 * The exported patch files were checked to apply in order on the base
   and to reproduce the branch tree exactly.
 
-**Not yet done:** booting on hardware, runtime testing of the switch, and
+**On hardware (mdh-cm4-switch-poe-3 Rev 3.00):** the kernel boots, the
+daemon-loaded overlays probe the whole switch stack, and the ports link.
+Reboot/shutdown oopses were found and fixed in 0027; that fix is not yet
+re-tested on hardware.
+
+**Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). `dt_binding_check` was
 not run because dtschema is not installed.
 
 ## 10. Known issues, caveats and TODO
 
-* **Check the `cm4-poe8-lan9645x` wiring assumptions against the PoE8
-  schematic:** SPI bus/CS, IRQ GPIO (25) and LAN9645x IRQ pin (`GPIO_33`),
-  CPU port (switch port 4), LAN8814 MDIO bus and addresses (MIIM0, 0–3),
-  and any reset GPIO, LEDs, SGPIO, I2C or SFP that should be described.
 * **UAPI not allocated upstream:** `SO_REDUNDANCY`/`SCM_REDUNDANCY` = 85,
   `IFLA_BRIDGE_MRP_START_TEST_BEST_MAC`, and `best_mac` in
   `struct br_mrp_start_test`. User space that uses these (Microchip's
