@@ -429,6 +429,12 @@ Params:
                                 single card per boot (or none at all).
                                 (default off)
 
+        sd_ddr_3v3              Advertise eMMC DDR mode at 3.3V signalling
+                                ("mmc-ddr-3_3v") on the 2711 EMMC2 controller.
+                                Set to "off" to remove it, e.g. together with
+                                the cm4-emmc2-hs200 overlay (2711 only,
+                                default on)
+
         sd_force_pio            Disable DMA support for SD driver (default off)
 
         sd_pio_limit            Number of blocks above which to use DMA for
@@ -1079,6 +1085,17 @@ Params: i2c0-gpio0              Use GPIOs 0&1 for i2c0
         i2c10-gpio0             Use GPIOs 0&1 for i2c0 (default)
         i2c10-gpio28            Use GPIOs 28&29 for i2c0
         i2c10-gpio44            Use GPIOs 44&45 for i2c0
+
+
+Name:   cm4-emmc2-hs200
+Info:   Configures the CM4 eMMC controller (emmc2) as in the upstream
+        bcm2711-rpi-cm4-io device tree: 8-bit bus, 1.8V I/O signalling
+        (vqmmc from sd_io_1v8_reg) and HS200 mode.
+        The CM4 base DT also advertises "mmc-ddr-3_3v", which an overlay
+        cannot remove; HS200 is preferred over it. To remove it as well, add
+        "dtparam=sd_ddr_3v3=off".
+Load:   dtoverlay=cm4-emmc2-hs200
+Params: <None>
 
 
 Name:   cm4-poe8-lan9645x

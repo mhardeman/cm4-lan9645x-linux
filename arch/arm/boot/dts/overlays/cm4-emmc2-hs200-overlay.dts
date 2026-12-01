@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Configure the CM4 eMMC controller (emmc2, /emmc2bus/mmc@7e340000) as in
+ * the upstream bcm2711-rpi-cm4-io device tree: 8-bit bus, 1.8V I/O
+ * signalling and HS200 mode.
+ *
+ * The supplies reference the same regulators as bcm2711-rpi-cm4-io:
+ *  - vqmmc: sd_io_1v8_reg (3.3V/1.8V switchable, expander GPIO 4)
+ *  - vmmc:  sd_vcc_reg    (card VCC switch, expander GPIO 6)
+ *
+ * bcm2711-rpi-cm4.dtb additionally sets "mmc-ddr-3_3v", which an overlay
+ * cannot remove. HS200 is selected in preference to it, so it only acts as
+ * a fallback. To remove it as well, so the node matches
+ * bcm2711-rpi-cm4-io exactly, also add to config.txt:
+ *   dtparam=sd_ddr_3v3=off
+ */
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "brcm,bcm2711";
+
+	fragment@0 {
+		target = <&emmc2>;
+		__overlay__ {
+			bus-width = <8>;
+			vqmmc-supply = <&sd_io_1v8_reg>;
+			vmmc-supply = <&sd_vcc_reg>;
+			broken-cd;
+			mmc-hs200-1_8v;
+			status = "okay";
+		};
+	};
+};
