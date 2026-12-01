@@ -379,6 +379,20 @@ int lan9645x_fp_init(struct lan9645x *lan9645x)
 	return 0;
 }
 
+/* Stop the periodic frame-preemption check and release its workqueue. The
+ * work re-arms itself, so it must be disabled (not just cancelled) before
+ * the switch's devm-allocated state is freed.
+ */
+void lan9645x_fp_deinit(struct lan9645x *lan9645x)
+{
+	if (!lan9645x->queue)
+		return;
+
+	disable_delayed_work_sync(&lan9645x->fp_work);
+	destroy_workqueue(lan9645x->queue);
+	lan9645x->queue = NULL;
+}
+
 int lan9645x_fp_ethtool_set_mm(struct lan9645x *lan9645x, int port,
 			       struct ethtool_mm_cfg *cfg,
 			       struct netlink_ext_ack *extack)
