@@ -20,6 +20,16 @@ Optional properties:
 
 	See the respective PHY datasheet for the mode values.
 
+ - microchip,led-enhanced-modes : LAN8814 only. Two cells, <led1 led2>,
+	each an Enhanced LED Mode number (0-15) from the LAN8814 data sheet
+	(DS00003592, table 5-11). Puts the port's LEDs in extended LED mode
+	(EP5.0 bit 6 = 0) and writes the LED1/LED2 Configuration fields of
+	LED Control Register 2 (EP5.1 bits 3:0 and 7:4, see AN4284). The
+	LED1/LED2 Combination Disable bits are cleared, so link and activity
+	stay combined. Mode 0 (link/activity) turns the LED on for any link
+	and blinks it with RX/TX activity. Takes precedence over
+	micrel,led-mode.
+
  - micrel,rmii-reference-clock-select-25-mhz: RMII Reference Clock Select
 						bit selects 25 MHz mode
 
