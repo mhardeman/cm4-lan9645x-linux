@@ -299,6 +299,10 @@
 #define LAN8814_LED_CTRL_1_KSZ9031_LED_MODE_	BIT(6)
 #define LAN8814_LED_CTRL_2			0x1
 #define LAN8814_LED_CTRL_2_LED1_COM_DIS		BIT(8)
+#define LAN8814_LED_CTRL_2_LED2_COM_DIS		BIT(9)
+#define LAN8814_LED_CTRL_2_LED2_CFG		GENMASK(7, 4)
+#define LAN8814_LED_CTRL_2_LED1_CFG		GENMASK(3, 0)
+#define LAN8814_LED_ENH_MODE_MAX		15
 
 /* PHY Control 1 */
 #define MII_KSZPHY_CTRL_1			0x1e
@@ -500,6 +504,8 @@ struct kszphy_priv {
 	const struct kszphy_type *type;
 	struct clk *clk;
 	int led_mode;
+	/* LAN8814: enhanced LED mode (0-15) of LED1/LED2, -1 = not set */
+	int led_enh_mode[2];
 	u16 vct_ctrl1000;
 	bool rmii_ref_clk_sel;
 	bool rmii_ref_clk_sel_val;
@@ -4828,6 +4834,60 @@ static void lan8814_setup_led(struct phy_device *phydev, int val)
 			      LAN8814_LED_CTRL_1, temp);
 }
 
+/*
+ * microchip,led-enhanced-modes = <led1 led2>: put the port's LEDs in
+ * extended LED mode (EP5.0 KSZ9031 LED mode = 0) and select the enhanced
+ * mode of each LED in EP5.1 (AN4284 section 2.2). Mode 0 is link/activity:
+ * on for any link, blinking with RX/TX activity. The combination-disable
+ * bits are cleared so that link and activity stay combined.
+ */
+static void lan8814_parse_led_enh_modes(struct phy_device *phydev)
+{
+	const struct device_node *np = phydev->mdio.dev.of_node;
+	struct kszphy_priv *priv = phydev->priv;
+	u32 m[2];
+
+	priv->led_enh_mode[0] = -1;
+	priv->led_enh_mode[1] = -1;
+
+	if (of_property_read_u32_array(np, "microchip,led-enhanced-modes",
+				       m, ARRAY_SIZE(m)))
+		return;
+
+	if (m[0] > LAN8814_LED_ENH_MODE_MAX || m[1] > LAN8814_LED_ENH_MODE_MAX) {
+		phydev_err(phydev,
+			   "invalid microchip,led-enhanced-modes <%u %u>, ignored\n",
+			   m[0], m[1]);
+		return;
+	}
+
+	priv->led_enh_mode[0] = m[0];
+	priv->led_enh_mode[1] = m[1];
+}
+
+static void lan8814_setup_led_enh_modes(struct phy_device *phydev)
+{
+	struct kszphy_priv *priv = phydev->priv;
+
+	if (priv->led_enh_mode[0] < 0)
+		return;
+
+	lanphy_modify_page_reg(phydev, LAN8814_PAGE_PORT_REGS,
+			       LAN8814_LED_CTRL_2,
+			       LAN8814_LED_CTRL_2_LED2_COM_DIS |
+			       LAN8814_LED_CTRL_2_LED1_COM_DIS |
+			       LAN8814_LED_CTRL_2_LED2_CFG |
+			       LAN8814_LED_CTRL_2_LED1_CFG,
+			       FIELD_PREP(LAN8814_LED_CTRL_2_LED2_CFG,
+					  priv->led_enh_mode[1]) |
+			       FIELD_PREP(LAN8814_LED_CTRL_2_LED1_CFG,
+					  priv->led_enh_mode[0]));
+
+	lanphy_modify_page_reg(phydev, LAN8814_PAGE_PORT_REGS,
+			       LAN8814_LED_CTRL_1,
+			       LAN8814_LED_CTRL_1_KSZ9031_LED_MODE_, 0);
+}
+
 static int lan8814_config_init(struct phy_device *phydev)
 {
 	struct kszphy_priv *lan8814 = phydev->priv;
@@ -4851,6 +4911,9 @@ static int lan8814_config_init(struct phy_device *phydev)
 
 	if (lan8814->led_mode >= 0)
 		lan8814_setup_led(phydev, lan8814->led_mode);
+
+	/* After micrel,led-mode: it selects extended mode itself */
+	lan8814_setup_led_enh_modes(phydev);
 
 	return lan8814_rev_workaround(phydev);
 }
@@ -5106,6 +5169,7 @@ static int lan8814_probe(struct phy_device *phydev)
 	priv->phydev = phydev;
 
 	kszphy_parse_led_mode(phydev);
+	lan8814_parse_led_enh_modes(phydev);
 
 	/* Strap-in value for PHY address, below register read gives starting
 	 * phy address value
