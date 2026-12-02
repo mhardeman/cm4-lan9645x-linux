@@ -334,23 +334,56 @@ static int lan9645x_port_parse_delays(struct lan9645x_port *port,
 	return 0;
 }
 
-static int lan9645x_port_setup_leds(struct lan9645x *lan9645x,
-				    struct fwnode_handle *portnp)
+/*
+ * CHIP_TOP:CUPHY_CFG:CUPHY_LED_CFG, one register per CuPHY (0-4).
+ *
+ * microchip,led-drive-mode = <cuphy mode>: LED_DRIVE_MODE, 0 = open drain
+ * (reset value), 1 = LED1 driven actively, 3 = both LEDs driven actively.
+ * 2 is reserved.
+ *
+ * microchip,led-single-mode (boolean): LED_BLINK_MODE = 2, single LED
+ * mode. The CuPHY's first LED output is on for any link and blinks with
+ * RX/TX activity; the second output is unused. Without it the register
+ * keeps its reset value, 0 = tri-color mode, which uses both LED outputs
+ * to encode the link speed (at 1000 Mbps the second LED stays off). The
+ * CuPHY is the one of the port itself, so the port must be a CuPHY port
+ * (0-4, phy-mode "gmii").
+ */
+static void lan9645x_port_setup_leds(struct lan9645x *lan9645x,
+				     struct fwnode_handle *portnp, u32 port,
+				     phy_interface_t phy_mode)
 {
 	u32 val[LAN9645X_LED_PROP_CNT];
-	int err;
 
-	err = fwnode_property_read_u32_array(portnp, "microchip,led-drive-mode",
-					     val, LAN9645X_LED_PROP_CNT);
-	if (err)
-		return err;
+	if (!fwnode_property_read_u32_array(portnp, "microchip,led-drive-mode",
+					    val, LAN9645X_LED_PROP_CNT)) {
+		u32 idx = val[LAN9645X_LED_PROP_IDX];
+		u32 drive = val[LAN9645X_LED_PROP_DRIVE];
 
-	lan_rmw(CHIP_TOP_CUPHY_LED_CFG_LED_DRIVE_MODE_SET(val[LAN9645X_LED_PROP_DRIVE]),
-		CHIP_TOP_CUPHY_LED_CFG_LED_DRIVE_MODE,
-		lan9645x,
-		CHIP_TOP_CUPHY_LED_CFG(val[LAN9645X_LED_PROP_IDX]));
+		if (idx >= LAN9645X_NUM_CUPHY || drive > 3 ||
+		    drive == LAN9645X_LED_DRIVE_RESERVED)
+			dev_warn(lan9645x->dev,
+				 "port %u: invalid microchip,led-drive-mode <%u %u>, ignored\n",
+				 port, idx, drive);
+		else
+			lan_rmw(CHIP_TOP_CUPHY_LED_CFG_LED_DRIVE_MODE_SET(drive),
+				CHIP_TOP_CUPHY_LED_CFG_LED_DRIVE_MODE,
+				lan9645x, CHIP_TOP_CUPHY_LED_CFG(idx));
+	}
 
-	return 0;
+	if (!fwnode_property_read_bool(portnp, "microchip,led-single-mode"))
+		return;
+
+	if (port >= LAN9645X_NUM_CUPHY || phy_mode != PHY_INTERFACE_MODE_GMII) {
+		dev_warn(lan9645x->dev,
+			 "port %u: microchip,led-single-mode needs a CuPHY port (0-4, phy-mode gmii), ignored\n",
+			 port);
+		return;
+	}
+
+	lan_rmw(CHIP_TOP_CUPHY_LED_CFG_LED_BLINK_MODE_SET(LAN9645X_LED_BLINK_SINGLE),
+		CHIP_TOP_CUPHY_LED_CFG_LED_BLINK_MODE,
+		lan9645x, CHIP_TOP_CUPHY_LED_CFG(port));
 }
 
 static int lan9645x_parse_ports_node(struct lan9645x *lan9645x)
@@ -417,7 +450,7 @@ static int lan9645x_parse_ports_node(struct lan9645x *lan9645x)
 		lan9645x->ports[p]->phy_mode = phy_mode;
 		lan9645x->ports[p]->fwnode = fwnode_handle_get(portnp);
 		lan9645x_port_parse_delays(lan9645x->ports[p], portnp);
-		lan9645x_port_setup_leds(lan9645x, portnp);
+		lan9645x_port_setup_leds(lan9645x, portnp, p, phy_mode);
 
 		serdes = devm_of_phy_optional_get(lan9645x->dev,
 						  to_of_node(portnp), NULL);
