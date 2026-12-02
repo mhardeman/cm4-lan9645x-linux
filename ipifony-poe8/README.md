@@ -380,8 +380,14 @@ Reboot/shutdown oopses were found and fixed in 0027. With 0027 applied,
 20 consecutive reboot/shutdown cycles completed with no hangs or errors.
 The overlays can be loaded and removed at run time
 (`mdh-cm4-net-lan9645x`, then `spi0-1cs`), which exercises the driver's
-teardown path. That testing used the previous scheme; patches 0030/0031
-(base DT and single combined overlay) are not yet tested on hardware.
+teardown path. That testing used the previous scheme. The current scheme
+(0030/0031: the `bcm2711-rpi-cm4-poe8` base DT and a single overlay that
+creates the SPI0 controller) was verified on the bench on 2026-12-02. It
+loads and unloads at run time with no "OF: overlay: WARNING: memory leak
+will occur if overlay removed" messages, and the switch probes on
+`spi7.0`. The reboot/shutdown teardown test was also repeated with this
+scheme, including the 0033 switch-driver change: at least 20 consecutive
+cycles completed with no hangs or errors.
 On 2026-12-02, the CuPHY LED pin mux was read back from the chip and
 matched the overlay (`GPIO_34/36/38/40` in alt 2). `CUPHY_LED_CFG` read 0
 (tri-color mode, open drain), and RJ1–RJ4 stayed dark. With patches
