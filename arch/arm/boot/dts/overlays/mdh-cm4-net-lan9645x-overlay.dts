@@ -230,8 +230,11 @@
 						 * (GPIO_42/43, the CM4 link) are not connected.
 						 *
 						 * Each LED runs from +3V3_NET into the pin, so it is
-						 * active low. That is the reset drive mode (open drain),
-						 * so no port carries microchip,led-drive-mode.
+						 * active low. Ports 1-4 set the LED drive to push-pull
+						 * (microchip,led-drive-mode, mode 3) and the CuPHY to
+						 * single LED mode (microchip,led-single-mode), see
+						 * port@1. Polarity stays at its reset value, active
+						 * low.
 						 */
 						lan9645x_leds: lan9645x-leds-pins {
 							pins = "GPIO_34", "GPIO_36", "GPIO_38", "GPIO_40";
@@ -382,12 +385,25 @@
 								ethernet = <&genet>;
 							};
 
-							/* P1..P4 = RJ1..RJ4 */
+							/*
+							 * P1..P4 = RJ1..RJ4, one LED per jack on the
+							 * CuPHY's LED0 pin. The CuPHY reset state is
+							 * tri-color mode (CUPHY_LED_CFG.LED_BLINK_MODE
+							 * = 0), which encodes speed across two LEDs; on
+							 * the bench the single wired LED stayed dark in
+							 * that mode. microchip,led-single-mode selects
+							 * single LED mode instead (datasheet table 3-13):
+							 * LED on for any link, blinking with activity.
+							 * microchip,led-drive-mode = <CuPHY n, 3> drives
+							 * the LED pins push-pull rather than open drain.
+							 */
 							lan9645x_p1: port@1 {
 								reg = <1>;
 								label = "lan1";
 								phy-mode = "gmii";
 								phy-handle = <&cuphy1>;
+								microchip,led-drive-mode = <1 3>;
+								microchip,led-single-mode;
 							};
 
 							lan9645x_p2: port@2 {
@@ -395,6 +411,8 @@
 								label = "lan2";
 								phy-mode = "gmii";
 								phy-handle = <&cuphy2>;
+								microchip,led-drive-mode = <2 3>;
+								microchip,led-single-mode;
 							};
 
 							lan9645x_p3: port@3 {
@@ -402,6 +420,8 @@
 								label = "lan3";
 								phy-mode = "gmii";
 								phy-handle = <&cuphy3>;
+								microchip,led-drive-mode = <3 3>;
+								microchip,led-single-mode;
 							};
 
 							lan9645x_p4: port@4 {
@@ -409,6 +429,8 @@
 								label = "lan4";
 								phy-mode = "gmii";
 								phy-handle = <&cuphy4>;
+								microchip,led-drive-mode = <4 3>;
+								microchip,led-single-mode;
 							};
 
 							/*
