@@ -215,6 +215,9 @@
 #define LAN9645X_LED_PROP_CNT		2
 #define LAN9645X_LED_PROP_IDX		0
 #define LAN9645X_LED_PROP_DRIVE		1
+#define LAN9645X_NUM_CUPHY		5
+#define LAN9645X_LED_DRIVE_RESERVED	2
+#define LAN9645X_LED_BLINK_SINGLE	2
 
 #define LAN9645X_PSFP_NUM_SFI 128 /* Number of Stream Filter Instances */
 #define LAN9645X_PSFP_NUM_SGI 128 /* Number of Stream Gate Instances */

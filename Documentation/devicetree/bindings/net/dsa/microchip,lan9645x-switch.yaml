@@ -135,7 +135,20 @@ patternProperties:
             minItems: 2
             maxItems: 2
             description:
-              Set the LED drive mode
+              Set the LED drive mode of a CuPHY. The first cell is the
+              CuPHY index (0-4), the second the CUPHY_LED_CFG.LED_DRIVE_MODE
+              value - 0 open drain (reset value), 1 first LED driven
+              actively, 3 both LEDs driven actively. 2 is reserved.
+
+          microchip,led-single-mode:
+            type: boolean
+            description:
+              Put the port's CuPHY LEDs in single LED mode
+              (CUPHY_LED_CFG.LED_BLINK_MODE = 2). The first LED output is
+              on for any link and blinks with RX/TX activity; the second
+              output is unused. Without this property the CuPHY stays in
+              tri-color mode (the reset value). Only valid on CuPHY ports
+              (0-4, phy-mode "gmii").
 
           phys:
             $ref: /schemas/types.yaml#/definitions/phandle-array
