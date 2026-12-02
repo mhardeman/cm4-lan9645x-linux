@@ -285,25 +285,37 @@
 						 * No reset-gpios here or on the bus: U18 shares
 						 * LAN_RESET with IC1. No coma-mode-gpios: COMA_MODE is
 						 * held low by a resistor.
+						 *
+						 * LEDs: the strapped (KSZ9031) LED mode keeps the
+						 * wired LED solid on link, with no activity blink.
+						 * microchip,led-enhanced-modes = <0 0> selects
+						 * extended LED mode with both LED outputs in
+						 * Enhanced Mode 0 (link/activity): on for any link,
+						 * blinking with RX/TX activity. Both outputs get it,
+						 * so the result is the same whichever pin is wired.
 						 */
 						lan8814_p0: ethernet-phy@4 {	/* U18 port 0 -> RJ7 */
 							reg = <4>;
 							interrupts-extended = <&gpio 25 8>;
+							microchip,led-enhanced-modes = <0 0>;
 						};
 
 						lan8814_p1: ethernet-phy@5 {	/* U18 port 1 -> RJ8 */
 							reg = <5>;
-								interrupts-extended = <&gpio 25 8>;
+							interrupts-extended = <&gpio 25 8>;
+							microchip,led-enhanced-modes = <0 0>;
 						};
 
 						lan8814_p2: ethernet-phy@6 {	/* U18 port 2 -> RJ5 */
 							reg = <6>;
 							interrupts-extended = <&gpio 25 8>;
+							microchip,led-enhanced-modes = <0 0>;
 						};
 
 						lan8814_p3: ethernet-phy@7 {	/* U18 port 3 -> RJ6 */
 							reg = <7>;
 							interrupts-extended = <&gpio 25 8>;
+							microchip,led-enhanced-modes = <0 0>;
 						};
 					};
 

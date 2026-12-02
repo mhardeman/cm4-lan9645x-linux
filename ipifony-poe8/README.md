@@ -76,6 +76,7 @@ came from.
 | 0025 | phy: microchip: lan9645x_serdes: add missing `MODULE_DEVICE_TABLE` | Fixes a BSP bug: without it the SerDes module is never autoloaded. |
 | 0027 | net: dsa: lan9645x: fix use-after-free on teardown and system shutdown | Fixes BSP bugs found on hardware: the frame-preemption work was never stopped, and on reboot/poweroff `spi-bcm2835`'s shutdown removes the switch without `.teardown`. |
 | 0033 | net: dsa: lan9645x: add `microchip,led-single-mode` | New port property for CuPHY single-LED mode, plus range checks on `microchip,led-drive-mode`. See section 3. |
+| 0035 | net: phy: micrel: LAN8814 `microchip,led-enhanced-modes` | New PHY property: extended LED mode with a chosen Enhanced Mode per LED (EP5.0/EP5.1, AN4284). |
 
 DT binding documentation for each new or changed driver is in the same
 patch as the driver (`Documentation/devicetree/bindings/...`).
@@ -93,6 +94,7 @@ patch as the driver (`Documentation/devicetree/bindings/...`).
 | 0031 | overlays: `mdh-cm4-net-lan9645x`: create the SPI0 controller | The overlay creates the whole SPI0 controller (replacing `spi0-1cs`), so it changes no base-tree property and logs no memory-leak warnings. |
 | 0032 | overlays: `mdh-cm4-net-lan9645x`: mux unused `phy_led` pins to GPIO | Every `phy_led`-capable pin not wired to an LED is set to a GPIO input, so no CuPHY LED signal reaches an unused pin. |
 | 0034 | overlays: `mdh-cm4-net-lan9645x`: push-pull, single-LED mode on RJ1–RJ4 | Ports 1–4 get `microchip,led-drive-mode = <n 3>` and `microchip,led-single-mode` (needs 0033). |
+| 0036 | overlays: `mdh-cm4-net-lan9645x`: link/activity LEDs on RJ5–RJ8 | The four LAN8814 PHY nodes get `microchip,led-enhanced-modes = <0 0>` (needs 0035). |
 
 ### Microchip pre-patches (already in the BSP tree used as the source)
 
@@ -142,6 +144,7 @@ patch as the driver (`Documentation/devicetree/bindings/...`).
 | irqchip / MFD Kconfig, Makefile | spaces in `select`s, no EOF newline | tidied | |
 | `drivers/phy/microchip/Makefile` | `:=` for each driver | `+=` | Lets more than one Microchip SerDes driver be enabled (the BSP already fixed this; kept). |
 | CuPHY LED blink mode | `CUPHY_LED_CFG.LED_BLINK_MODE` never written (reset value 0, tri-color mode) | port property `microchip,led-single-mode` sets it to 2, single LED mode (0033) | Boards with one LED per jack: tri-color mode spreads link speed across two LEDs. |
+| LAN8814 LED configuration | only `micrel,led-mode` (EP5.0 bit 6) | `microchip,led-enhanced-modes = <led1 led2>` also selects each LED's Enhanced Mode in EP5.1 (0035) | The board needs link/activity on one pin, which the strap modes do not give. |
 | `microchip,led-drive-mode` | CuPHY index and drive value used unchecked | index ≥ 5 or reserved drive value 2 is rejected with a warning (0033) | A bad index wrote to the wrong register. |
 
 ## 4. What was not ported
@@ -220,6 +223,11 @@ pins and loading rules. In summary:
   (`microchip,led-drive-mode = <n 3>`) and single LED mode
   (`microchip,led-single-mode`): the LED is on for any link and blinks with
   activity. In the reset state (tri-color mode) the jack LEDs stayed dark.
+* LAN8814 (RJ5–RJ8) LEDs: in the strap-selected KSZ9031 LED mode the wired
+  LED was solid on link, with no activity blink. Each LAN8814 PHY node
+  sets `microchip,led-enhanced-modes = <0 0>`: extended LED mode, both
+  LED outputs in Enhanced Mode 0 (link/activity), so the wired LED is on
+  for any link and blinks with traffic
 
 **Base device tree:** `bcm2711-rpi-cm4-poe8.dtb` (patch 0030), selected in
 `config.txt` with `device_tree=bcm2711-rpi-cm4-poe8.dtb`. It is the stock
@@ -377,7 +385,8 @@ teardown path. That testing used the previous scheme; patches 0030/0031
 On 2026-12-02, the CuPHY LED pin mux was read back from the chip and
 matched the overlay (`GPIO_34/36/38/40` in alt 2). `CUPHY_LED_CFG` read 0
 (tri-color mode, open drain), and RJ1–RJ4 stayed dark. Patches 0033/0034
-(single LED mode, push-pull) are not yet tested on hardware.
+(single LED mode, push-pull) are not yet tested on hardware, nor are
+0035/0036 (LAN8814 link/activity LEDs).
 
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). `dt_binding_check` was
