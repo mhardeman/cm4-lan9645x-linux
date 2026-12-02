@@ -384,9 +384,19 @@ teardown path. That testing used the previous scheme; patches 0030/0031
 (base DT and single combined overlay) are not yet tested on hardware.
 On 2026-12-02, the CuPHY LED pin mux was read back from the chip and
 matched the overlay (`GPIO_34/36/38/40` in alt 2). `CUPHY_LED_CFG` read 0
-(tri-color mode, open drain), and RJ1–RJ4 stayed dark. Patches 0033/0034
-(single LED mode, push-pull) are not yet tested on hardware, nor are
-0035/0036 (LAN8814 link/activity LEDs).
+(tri-color mode, open drain), and RJ1–RJ4 stayed dark. With patches
+0033–0036 the LEDs of all eight jacks were then verified on the bench
+(2026-12-02): each is on for any link and blinks with traffic. RJ1–RJ4
+use CuPHY single LED mode with push-pull drive; RJ5–RJ8 use LAN8814
+Enhanced Mode 0. The kernel used the poe8 base DT and the SPI0-creating
+overlay (switch on `spi7.0`). The bench tools were
+`tools/lan9645x-led-probe.py` (CHIP_TOP/GCB registers via
+`/sys/kernel/debug/lan9645x/mem`) and `tools/lan8814-led-probe.py`
+(LAN8814 extended pages via MII ioctls on lan5–lan8). Both live in the
+build workspace, not in this tree. Note: that debugfs file has no
+`llseek`. Access it with `pread`/`pwrite`. A `dd skip=` on it reads and
+discards block by block at offset 0, which issues tens of thousands of
+SPI transactions.
 
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). `dt_binding_check` was
