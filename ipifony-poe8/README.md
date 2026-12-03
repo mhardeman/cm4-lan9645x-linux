@@ -77,6 +77,8 @@ came from.
 | 0027 | net: dsa: lan9645x: fix use-after-free on teardown and system shutdown | Fixes BSP bugs found on hardware: the frame-preemption work was never stopped, and on reboot/poweroff `spi-bcm2835`'s shutdown removes the switch without `.teardown`. |
 | 0033 | net: dsa: lan9645x: add `microchip,led-single-mode` | New port property for CuPHY single-LED mode, plus range checks on `microchip,led-drive-mode`. See section 3. |
 | 0035 | net: phy: micrel: LAN8814 `microchip,led-enhanced-modes` | New PHY property: extended LED mode with a chosen Enhanced Mode per LED (EP5.0/EP5.1, AN4284). |
+| 0039 | mfd: lan9645x-spi: remove the debugfs directory on unbind | Fixes a BSP bug found on hardware: `/sys/kernel/debug/lan9645x` (the `mem` register file) stayed behind after the driver was removed, so the next probe could not create it. |
+| 0040 | net: phy: micrel: lan8814: unregister the PTP clock on remove | Fixes a bug found on hardware: the LAN8814 package PHC (`/dev/ptpN`) was never unregistered, so it outlived the PHYs. Also stops the BSP's autoneg-restart work on remove. Applies to LAN8842 too. |
 
 DT binding documentation for each new or changed driver is in the same
 patch as the driver (`Documentation/devicetree/bindings/...`).

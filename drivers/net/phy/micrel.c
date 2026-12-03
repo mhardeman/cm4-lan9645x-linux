@@ -3264,7 +3264,8 @@ static int lan8814_ts_info(struct mii_timestamper *mii_ts, struct kernel_ethtool
 				SOF_TIMESTAMPING_RX_HARDWARE |
 				SOF_TIMESTAMPING_RAW_HARDWARE;
 
-	info->phc_index = ptp_clock_index(shared->ptp_clock);
+	info->phc_index = shared->ptp_clock ?
+			  ptp_clock_index(shared->ptp_clock) : -1;
 
 	info->tx_types =
 		(1 << HWTSTAMP_TX_OFF) |
@@ -4397,7 +4398,8 @@ static int lan8814_gpio_process_cap(struct lan8814_shared_priv *shared)
 	ptp_event.index = 0;
 	ptp_event.timestamp = ktime_set(sec, nsec);
 	ptp_event.type = PTP_CLOCK_EXTTS;
-	ptp_clock_event(shared->ptp_clock, &ptp_event);
+	if (shared->ptp_clock)
+		ptp_clock_event(shared->ptp_clock, &ptp_event);
 
 	return 0;
 }
@@ -4775,6 +4777,7 @@ static int __lan8814_ptp_probe_once(struct phy_device *phydev, char *pin_name,
 	if (IS_ERR(shared->ptp_clock)) {
 		phydev_err(phydev, "ptp_clock_register failed %pe\n",
 			   shared->ptp_clock);
+		shared->ptp_clock = NULL;
 		return -EINVAL;
 	}
 
@@ -4816,6 +4819,27 @@ static int lan8814_ptp_probe_once(struct phy_device *phydev)
 {
 	return __lan8814_ptp_probe_once(phydev, "lan8814_ptp_pin",
 					LAN8814_PTP_GPIO_NUM);
+}
+
+/* The package PHC is registered once, by the PHY that ran
+ * __lan8814_ptp_probe_once() (shared->phydev), and is parented to that PHY's
+ * device. Unregister it when that PHY is removed, or /dev/ptpN and its sysfs
+ * node outlive the driver. The other PHYs of the package check for a NULL
+ * clock before using it.
+ */
+static void lan8814_ptp_remove_once(struct phy_device *phydev)
+{
+	struct lan8814_shared_priv *shared;
+
+	if (!phydev->shared)
+		return;
+
+	shared = phy_package_get_priv(phydev);
+	if (shared->phydev != phydev || !shared->ptp_clock)
+		return;
+
+	ptp_clock_unregister(shared->ptp_clock);
+	shared->ptp_clock = NULL;
 }
 
 static void lan8814_setup_led(struct phy_device *phydev, int val)
@@ -5150,6 +5174,15 @@ static void lan8814_phy_aneg_work(struct work_struct *phy_aneg_work)
 	/* Reschedule the work in 1 second */
 out:
 	schedule_delayed_work(&priv->phy_aneg_work, msecs_to_jiffies(1000));
+}
+
+static void lan8814_remove(struct phy_device *phydev)
+{
+	struct kszphy_priv *priv = phydev->priv;
+
+	cancel_delayed_work_sync(&priv->phy_aneg_work);
+	cancel_delayed_work_sync(&priv->phy_force_work);
+	lan8814_ptp_remove_once(phydev);
 }
 
 static int lan8814_probe(struct phy_device *phydev)
@@ -7403,6 +7436,7 @@ static struct phy_driver ksphy_driver[] = {
 	.config_aneg	= lan8814_config_aneg,
 	.driver_data	= &lan8814_type,
 	.probe		= lan8814_probe,
+	.remove		= lan8814_remove,
 	.soft_reset	= genphy_soft_reset,
 	.read_status	= ksz9031_read_status,
 	.get_sset_count	= kszphy_get_sset_count,
@@ -7470,6 +7504,7 @@ static struct phy_driver ksphy_driver[] = {
 	.flags		= PHY_POLL_CABLE_TEST,
 	.driver_data	= &lan8814_type,
 	.probe		= lan8842_probe,
+	.remove		= lan8814_ptp_remove_once,
 	.config_init	= lan8842_config_init,
 	.config_intr	= lan8842_config_intr,
 	.inband_caps	= lan8842_inband_caps,
