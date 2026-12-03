@@ -79,6 +79,8 @@ came from.
 | 0035 | net: phy: micrel: LAN8814 `microchip,led-enhanced-modes` | New PHY property: extended LED mode with a chosen Enhanced Mode per LED (EP5.0/EP5.1, AN4284). |
 | 0039 | mfd: lan9645x-spi: remove the debugfs directory on unbind | Fixes a BSP bug found on hardware: `/sys/kernel/debug/lan9645x` (the `mem` register file) stayed behind after the driver was removed, so the next probe could not create it. |
 | 0040 | net: phy: micrel: lan8814: unregister the PTP clock on remove | Fixes a bug found on hardware: the LAN8814 package PHC (`/dev/ptpN`) was never unregistered, so it outlived the PHYs. Also stops the BSP's autoneg-restart work on remove. Applies to LAN8842 too. |
+| 0041 | net: dsa: lan9645x: drop the leaked port node references | Fixes a BSP bug found on hardware: every port node was pinned by an unused `fwnode_handle_get()`, so each overlay removal logged nine "expected refcount 1 instead of 2" errors and leaked the nodes. |
+| 0042 | irqchip: lan9645x-oic: dispose of the IRQ mappings on unbind | Fixes a BSP bug found on hardware: each unbind left the domain's Linux IRQ numbers allocated (8 after the first removal, 3 after each later one). |
 
 DT binding documentation for each new or changed driver is in the same
 patch as the driver (`Documentation/devicetree/bindings/...`).
@@ -97,6 +99,7 @@ patch as the driver (`Documentation/devicetree/bindings/...`).
 | 0032 | overlays: `mdh-cm4-net-lan9645x`: mux unused `phy_led` pins to GPIO | Every `phy_led`-capable pin not wired to an LED is set to a GPIO input, so no CuPHY LED signal reaches an unused pin. |
 | 0034 | overlays: `mdh-cm4-net-lan9645x`: push-pull, single-LED mode on RJ1–RJ4 | Ports 1–4 get `microchip,led-drive-mode = <n 3>` and `microchip,led-single-mode` (needs 0033). |
 | 0036 | overlays: `mdh-cm4-net-lan9645x`: link/activity LEDs on RJ5–RJ8 | The four LAN8814 PHY nodes get `microchip,led-enhanced-modes = <0 0>` (needs 0035). |
+| 0043 | overlays: `mdh-cm4-net-lan9645x`: order MIIM1 after the OIC | `mdio@40bc` gets its MIIM1 interrupt, so fw_devlink holds the bus back until the interrupt controller is bound. Without it the CuPHYs fall back to polling after every run-time reload. |
 
 ### Microchip pre-patches (already in the BSP tree used as the source)
 

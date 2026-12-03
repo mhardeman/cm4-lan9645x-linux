@@ -324,6 +324,15 @@
 						compatible = "microchip,lan966x-miim";
 						reg = <0x40bc>, <0>;
 						reg-names = "gcb_miim1", "phy";
+						/* MIIM1's own interrupt (OIC source 22). The
+						 * driver does not use it, but it makes
+						 * fw_devlink hold this bus back until the OIC
+						 * is bound. Otherwise, after a run-time reload
+						 * the CuPHYs below are registered before the
+						 * OIC domain exists, the deferred-probe timeout
+						 * has passed, and they fall back to polling.
+						 */
+						interrupts-extended = <&lan9645x_irq 22>;
 						#address-cells = <1>;
 						#size-cells = <0>;
 
