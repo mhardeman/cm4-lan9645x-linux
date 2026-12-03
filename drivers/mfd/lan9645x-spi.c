@@ -506,6 +506,13 @@ static const struct file_operations fops = {
 	.read	= lan9645x_debugfs_read,
 };
 
+#if defined(CONFIG_DEBUG_FS)
+static void lan9645x_debugfs_remove(void *data)
+{
+	debugfs_remove_recursive(data);
+}
+#endif
+
 static int lan9645x_spi_probe(struct spi_device *spi)
 {
 	struct device *dev = &spi->dev;
@@ -554,6 +561,15 @@ static int lan9645x_spi_probe(struct spi_device *spi)
 
 	ddata->debugfs_root = debugfs_create_dir("lan9645x", NULL);
 	debugfs_create_file("mem", 0666, ddata->debugfs_root, ddata, &fops);
+
+	/* Remove the directory on unbind and on probe failure. Registered
+	 * before devm_mfd_add_devices(), so it runs after the children are
+	 * gone.
+	 */
+	err = devm_add_action_or_reset(dev, lan9645x_debugfs_remove,
+				       ddata->debugfs_root);
+	if (err)
+		return err;
 #endif
 	/* The chip must be set up for SPI before it gets initialized and reset.
 	 * This must be done before calling init, and after a chip reset is
