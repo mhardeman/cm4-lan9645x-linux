@@ -678,7 +678,6 @@ struct lan9645x_port {
 	phy_interface_t phy_mode;
 	struct phylink_pcs phylink_pcs;
 	struct phy *serdes;
-	struct fwnode_handle *fwnode;
 
 	int speed; /* internal speed value LAN9645X_SPEED_* */
 	u8 duplex;

@@ -309,21 +309,29 @@ static int lan9645x_port_parse_delays(struct lan9645x_port *port,
 		u32 speed;
 
 		err = fwnode_property_read_u32(delay, "speed", &speed);
-		if (err)
+		if (err) {
+			fwnode_handle_put(delay);
 			return err;
+		}
 
 		err = fwnode_property_read_u32(delay, "rx_delay", &rx_delay);
-		if (err)
+		if (err) {
+			fwnode_handle_put(delay);
 			return err;
+		}
 
 		err = fwnode_property_read_u32(delay, "tx_delay", &tx_delay);
-		if (err)
+		if (err) {
+			fwnode_handle_put(delay);
 			return err;
+		}
 
 		path_delay = devm_kzalloc(port->lan9645x->dev,
 					  sizeof(*path_delay), GFP_KERNEL);
-		if (!path_delay)
+		if (!path_delay) {
+			fwnode_handle_put(delay);
 			return -ENOMEM;
+		}
 
 		path_delay->rx_delay = rx_delay;
 		path_delay->tx_delay = tx_delay;
@@ -448,7 +456,6 @@ static int lan9645x_parse_ports_node(struct lan9645x *lan9645x)
 					    &lan9645x->ports[p]->name);
 
 		lan9645x->ports[p]->phy_mode = phy_mode;
-		lan9645x->ports[p]->fwnode = fwnode_handle_get(portnp);
 		lan9645x_port_parse_delays(lan9645x->ports[p], portnp);
 		lan9645x_port_setup_leds(lan9645x, portnp, p, phy_mode);
 
@@ -456,6 +463,7 @@ static int lan9645x_parse_ports_node(struct lan9645x *lan9645x)
 						  to_of_node(portnp), NULL);
 		if (IS_ERR(serdes)) {
 			err = PTR_ERR(serdes);
+			fwnode_handle_put(portnp);
 			goto err_free_ports;
 		}
 		lan9645x->ports[p]->serdes = serdes;
