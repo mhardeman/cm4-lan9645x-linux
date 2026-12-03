@@ -286,8 +286,12 @@ static irqreturn_t lan9645x_oic_thread_fn(int virq, void *dev_id)
 			continue;
 
 		if (oic->sbuf[irq->reg_offset] & irq->mask) {
-			handle_nested_irq(irq_find_mapping(oic->domain, i));
-			nhandled++;
+			unsigned int virq = irq_find_mapping(oic->domain, i);
+
+			if (virq) {
+				handle_nested_irq(virq);
+				nhandled++;
+			}
 		}
 	}
 
@@ -310,6 +314,27 @@ static int lan9645x_oic_domain_init(struct irq_domain *d)
 	return devm_request_threaded_irq(oic->dev, oic->irq, NULL,
 					 lan9645x_oic_thread_fn, IRQF_ONESHOT,
 					 "lan9645x-oic-irq", oic);
+}
+
+/* devm teardown removes the IRQ domain and then frees the parent interrupt,
+ * but irq_domain_remove() leaves every Linux IRQ number mapped into the
+ * domain allocated, so each unbind leaked them. Registered after the domain
+ * is instantiated, so it runs first: quiesce the parent interrupt (its
+ * handler looks mappings up in the domain), then dispose of the mappings.
+ */
+static void lan9645x_oic_dispose_mappings(void *data)
+{
+	struct lan9645x_oic_data *oic = data;
+	irq_hw_number_t hwirq;
+
+	disable_irq(oic->irq);
+
+	for (hwirq = 0; hwirq < oic->mdata->num_irqs; hwirq++) {
+		unsigned int virq = irq_find_mapping(oic->domain, hwirq);
+
+		if (virq)
+			irq_dispose_mapping(virq);
+	}
 }
 
 static int lan9645x_oic_probe(struct platform_device *pdev)
@@ -421,6 +446,10 @@ static int lan9645x_oic_probe(struct platform_device *pdev)
 	}
 
 	oic->domain = domain;
+
+	err = devm_add_action_or_reset(dev, lan9645x_oic_dispose_mappings, oic);
+	if (err)
+		return err;
 
 	dev_info(dev, "Driver registered.\n");
 
