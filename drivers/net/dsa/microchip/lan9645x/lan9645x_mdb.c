@@ -27,8 +27,31 @@ struct lan9645x_mdb_entry {
 	struct lan9645x_pgid_entry *pgid;
 };
 
+/* DSA does not delete every MDB entry before teardown: the host entries
+ * that the user ports' multicast address lists installed on the CPU port
+ * are only dropped from DSA's own records ("Cleaning up multicast
+ * address"). Free whatever the driver still tracks. The hardware is
+ * left alone: the MAC table is cleared on the next probe, and PGIDs are
+ * rewritten as entries are added again.
+ */
 void lan9645x_mdb_deinit(struct lan9645x *lan9645x)
 {
+	struct lan9645x_pgid_entry *pgid_entry, *pgid_tmp;
+	struct lan9645x_mdb_entry *mdb_entry, *mdb_tmp;
+
+	mutex_lock(&lan9645x->mdb_lock);
+	list_for_each_entry_safe(mdb_entry, mdb_tmp, &lan9645x->mdb_entries,
+				 list) {
+		list_del(&mdb_entry->list);
+		kfree(mdb_entry);
+	}
+	list_for_each_entry_safe(pgid_entry, pgid_tmp, &lan9645x->pgid_entries,
+				 list) {
+		list_del(&pgid_entry->list);
+		kfree(pgid_entry);
+	}
+	mutex_unlock(&lan9645x->mdb_lock);
+
 	mutex_destroy(&lan9645x->mdb_lock);
 }
 
