@@ -423,8 +423,24 @@ entries went away on unload and were recreated on load. No `port@N`
 slab grew by about 15 kB per removal. Most of that was `proc_inode`,
 `task_struct` and `vmap_area`, which looks like the test's own user-space
 churn; no driver leak was traced. Three of the 43 removals hit the devlink
-release race on `ethernet-switch@1`, which 0044 fixes. 0044 has not been
-tested on hardware yet.
+release race on `ethernet-switch@1`, which 0044 fixes.
+
+On 2026-12-03, 0044 was verified on the bench (kernel
+`6.18.65-ipifonypoe-v8-6`): 83 overlay removals and reloads plus 5 daemon
+restarts in one boot. No removal hit the devlink release race (before
+0044 it hit 3 of 43), and the kernel log had no OF errors, warnings or
+call traces. The debugfs entries, PTP clocks, IRQ numbers and PHY
+interrupts were correct after all 83 reloads. Unreclaimable slab rose
+by about 1 MB and then stayed level. Comparing live objects per slab
+cache across 30 removals, with 30 no-removal cycles before and after
+as controls, found one leak: four kmalloc-64 objects per removal. An
+allocation trace tied them to `__lan9645x_mdb_add()`. They are the CPU
+port's host multicast entries, which DSA drops without calling
+`.port_mdb_del`. 0046 fixes this. With 0046 the bench repeated the run
+and found the leak gone, and no other problems. Every bug found by the
+run-time unload testing is now fixed and verified on hardware. The
+"Cleaning up multicast address" lines that DSA logs on every removal
+are expected and do not mean a leak.
 
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). `dt_binding_check` was
