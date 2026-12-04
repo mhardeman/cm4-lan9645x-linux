@@ -2768,6 +2768,14 @@ static void lan9645x_remove(struct platform_device *pdev)
 
 	/* Calls lan9645x DSA .teardown */
 	dsa_unregister_switch(lan9645x->ds);
+
+	/* DSA's devlink instance holds a reference to this device and only
+	 * drops it from an RCU work after devlink_free(). Wait for it here:
+	 * this device and its OF node come from a device tree overlay, and
+	 * a put that lands after the overlay changeset has been destroyed
+	 * releases the node after its parents are gone (use-after-free).
+	 */
+	devlink_release_barrier();
 	dev_set_drvdata(&pdev->dev, NULL);
 }
 

@@ -323,10 +323,12 @@ static void devlink_release(struct work_struct *work)
 	kvfree(devlink);
 }
 
+static struct workqueue_struct *devlink_release_wq;
+
 void devlink_put(struct devlink *devlink)
 {
 	if (refcount_dec_and_test(&devlink->refcount))
-		queue_rcu_work(system_percpu_wq, &devlink->rwork);
+		queue_rcu_work(devlink_release_wq, &devlink->rwork);
 }
 
 struct devlink *devlinks_xa_find_get(struct net *net, unsigned long *indexp)
@@ -533,13 +535,40 @@ static struct notifier_block devlink_port_netdevice_nb = {
 	.notifier_call = devlink_port_netdevice_event,
 };
 
+/**
+ * devlink_release_barrier - Wait for pending devlink instance releases
+ *
+ * The last devlink_put() frees the instance, and drops its reference on
+ * the parent device, from an RCU work. Drivers whose device can be
+ * destroyed together with its firmware node (e.g. a device created from
+ * a device tree overlay) call this after devlink_free() so that this
+ * final put_device() has happened before the node is released.
+ *
+ * Context: process context, may sleep. Must not be called from the
+ * devlink release work itself.
+ */
+void devlink_release_barrier(void)
+{
+	might_sleep();
+	/* Wait for the RCU callbacks that queue the release works ... */
+	rcu_barrier();
+	/* ... and then for those works to finish. */
+	flush_workqueue(devlink_release_wq);
+}
+EXPORT_SYMBOL_GPL(devlink_release_barrier);
+
 static int __init devlink_init(void)
 {
 	int err;
 
+	devlink_release_wq = alloc_workqueue("devlink_release", WQ_UNBOUND, 0);
+	if (!devlink_release_wq) {
+		err = -ENOMEM;
+		goto out;
+	}
 	err = register_pernet_subsys(&devlink_pernet_ops);
 	if (err)
-		goto out;
+		goto out_destroy_wq;
 	err = genl_register_family(&devlink_nl_family);
 	if (err)
 		goto out_unreg_pernet_subsys;
@@ -551,6 +580,8 @@ static int __init devlink_init(void)
 
 out_unreg_pernet_subsys:
 	unregister_pernet_subsys(&devlink_pernet_ops);
+out_destroy_wq:
+	destroy_workqueue(devlink_release_wq);
 out:
 	WARN_ON(err);
 	return err;

@@ -1597,6 +1597,7 @@ void devl_unregister(struct devlink *devlink);
 void devlink_register(struct devlink *devlink);
 void devlink_unregister(struct devlink *devlink);
 void devlink_free(struct devlink *devlink);
+void devlink_release_barrier(void);
 
 /**
  * struct devlink_port_ops - Port operations
