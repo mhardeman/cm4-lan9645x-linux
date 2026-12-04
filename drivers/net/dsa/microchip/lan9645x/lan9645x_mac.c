@@ -448,6 +448,16 @@ void lan9645x_mac_init(struct lan9645x *lan9645x)
 
 void lan9645x_mac_deinit(struct lan9645x *lan9645x)
 {
+	struct lan9645x_mact_entry *entry, *tmp;
+
+	/* Free the static entries DSA did not delete before teardown. The
+	 * hardware MAC table is cleared on the next probe.
+	 */
+	mutex_lock(&lan9645x->mac_entry_lock);
+	list_for_each_entry_safe(entry, tmp, &lan9645x->mac_entries, list)
+		lan9645x_mact_entry_dealloc(lan9645x, entry);
+	mutex_unlock(&lan9645x->mac_entry_lock);
+
 	mutex_destroy(&lan9645x->mac_entry_lock);
 	mutex_destroy(&lan9645x->mact_lock);
 	mutex_destroy(&lan9645x->fwd_domain_lock);
