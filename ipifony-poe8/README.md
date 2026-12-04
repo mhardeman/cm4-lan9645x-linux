@@ -410,6 +410,21 @@ build workspace, not in this tree. Note: that debugfs file has no
 discards block by block at offset 0, which issues tens of thousands of
 SPI transactions.
 
+On 2026-12-03, the run-time unload fixes 0039–0043 were verified on the
+bench: the overlay was removed and reloaded 43 times (40 daemon restarts
+plus down/up/service tests). Each time, the number of PTP clocks went
+back to 5 (1 with the switch down), with no stale ones. The allocated IRQ
+numbers stayed flat (39 loaded, 31 down). All nine PHYs got their
+interrupt after every reload (CuPHYs on IRQs 42–46), and none fell back
+to polling. The `lan9645x`, `lan9645x/mem` and `lan9645x_sw` debugfs
+entries went away on unload and were recreated on load. No `port@N`
+"expected refcount 1 instead of 2" errors were logged. Unreclaimable
+slab grew by about 15 kB per removal. Most of that was `proc_inode`,
+`task_struct` and `vmap_area`, which looks like the test's own user-space
+churn; no driver leak was traced. Three of the 43 removals hit the devlink
+release race on `ethernet-switch@1`, which 0044 fixes. 0044 has not been
+tested on hardware yet.
+
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). `dt_binding_check` was
 not run because dtschema is not installed.
