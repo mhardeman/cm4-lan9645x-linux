@@ -81,6 +81,7 @@ came from.
 | 0040 | net: phy: micrel: lan8814: unregister the PTP clock on remove | Fixes a bug found on hardware: the LAN8814 package PHC (`/dev/ptpN`) was never unregistered, so it outlived the PHYs. Also stops the BSP's autoneg-restart work on remove. Applies to LAN8842 too. |
 | 0041 | net: dsa: lan9645x: drop the leaked port node references | Fixes a BSP bug found on hardware: every port node was pinned by an unused `fwnode_handle_get()`, so each overlay removal logged nine "expected refcount 1 instead of 2" errors and leaked the nodes. |
 | 0042 | irqchip: lan9645x-oic: dispose of the IRQ mappings on unbind | Fixes a BSP bug found on hardware: each unbind left the domain's Linux IRQ numbers allocated (8 after the first removal, 3 after each later one). |
+| 0044 | net: dsa: lan9645x: wait for the devlink release before overlay teardown | Fixes a race found on hardware: DSA's devlink instance dropped its reference on the switch device from an RCU work, sometimes after the overlay had been destroyed. That logged "expected refcount 1 instead of 2 ... ethernet-switch@1" and then a use-after-free (`refcount_t` and `kobject_get` warnings) in `devlink_release` (3 of 43 removals). Adds `devlink_release_barrier()` to the devlink core (release works move from `system_percpu_wq` to their own workqueue) and calls it in `lan9645x_remove()`. |
 
 DT binding documentation for each new or changed driver is in the same
 patch as the driver (`Documentation/devicetree/bindings/...`).
