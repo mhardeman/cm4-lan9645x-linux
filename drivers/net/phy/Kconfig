@@ -301,7 +301,9 @@ source "drivers/net/phy/mediatek/Kconfig"
 config MICREL_PHY
 	tristate "Micrel PHYs"
 	depends on PTP_1588_CLOCK_OPTIONAL
+	depends on HWMON || HWMON=n
 	select PHY_PACKAGE
+	select POLYNOMIAL if HWMON
 	help
 	  Supports the KSZ8xxx, KSZ9xxx, and LAN88xx families of Micrel/Microchip PHYs.
 

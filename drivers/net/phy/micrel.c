@@ -34,6 +34,8 @@
 #include <linux/ptp_classify.h>
 #include <linux/net_tstamp.h>
 #include <linux/gpio/consumer.h>
+#include <linux/hwmon.h>
+#include <linux/polynomial.h>
 
 #include "phylib.h"
 
@@ -2968,6 +2970,17 @@ static int ksz886x_cable_test_get_status(struct phy_device *phydev,
 #define LAN8814_ALIGN_TX_A_B_SWAP			0x1
 #define LAN8814_ALIGN_TX_A_B_SWAP_MASK			GENMASK(2, 0)
 
+/* AB PVT (die temperature) sensor, extended page 4, shared by the package
+ * (AN4284 sections 2.1.56-2.1.71).
+ */
+#define LAN8814_PVT_CTRL1				384
+#define LAN8814_PVT_CTRL1_SEL_ENA			BIT(0)
+#define LAN8814_PVT_DATA				392
+#define LAN8814_PVT_DATA_MASK				GENMASK(9, 0)
+#define LAN8814_PVT_SAMPLE_TIME				394
+#define LAN8814_PVT_SAMPLE_TIME_MS			10
+#define LAN8814_PVT_THERM_COMP_CTL			396
+
 #define LAN8804_ALIGN_SWAP				0x4a
 #define LAN8804_ALIGN_TX_A_B_SWAP			0x1
 #define LAN8804_ALIGN_TX_A_B_SWAP_MASK			GENMASK(2, 0)
@@ -4912,6 +4925,162 @@ static void lan8814_setup_led_enh_modes(struct phy_device *phydev)
 			       LAN8814_LED_CTRL_1_KSZ9031_LED_MODE_, 0);
 }
 
+#if IS_ENABLED(CONFIG_HWMON)
+/*
+ * Start the package's PVT sensor, following Microchip's MEPA driver
+ * (lan8814_pvt_init): enable the thermal comparator (without it nothing is
+ * sampled), sample every 10 ms, and let hardware drive the sensor's ENA
+ * input (clear SEL_ENA). Trim, thresholds, the interrupt mask (EP4.390,
+ * left at 0x1f) and PSEL25 (EP4.406: this board runs VDDAH at 3.3 V, and
+ * setting it can damage the chip) are not touched.
+ */
+static int lan8814_pvt_enable(struct phy_device *phydev)
+{
+	int ret;
+
+	/* lanphy_write_page_reg() returns a failed write's error truncated
+	 * to u16, i.e. as a positive value: treat any non-zero as -EIO.
+	 */
+	ret = lanphy_write_page_reg(phydev, LAN8814_PAGE_COMMON_REGS,
+				    LAN8814_PVT_THERM_COMP_CTL, 1);
+	if (ret)
+		return -EIO;
+
+	ret = lanphy_write_page_reg(phydev, LAN8814_PAGE_COMMON_REGS,
+				    LAN8814_PVT_SAMPLE_TIME,
+				    LAN8814_PVT_SAMPLE_TIME_MS);
+	if (ret)
+		return -EIO;
+
+	ret = lanphy_modify_page_reg(phydev, LAN8814_PAGE_COMMON_REGS,
+				     LAN8814_PVT_CTRL1,
+				     LAN8814_PVT_CTRL1_SEL_ENA, 0);
+	return ret < 0 ? ret : 0;
+}
+
+/* A PHY reset puts EP4.384 back to its default (0x0f01, SEL_ENA set),
+ * which stops the sampling. Returns 1 if so, 0 if not, or an error.
+ */
+static int lan8814_pvt_lost(struct phy_device *phydev)
+{
+	int ret;
+
+	ret = lanphy_read_page_reg(phydev, LAN8814_PAGE_COMMON_REGS,
+				   LAN8814_PVT_CTRL1);
+	if (ret < 0)
+		return ret;
+
+	return !!(ret & LAN8814_PVT_CTRL1_SEL_ENA);
+}
+
+static void lan8814_pvt_restore(struct phy_device *phydev)
+{
+	if (lan8814_pvt_lost(phydev) > 0)
+		lan8814_pvt_enable(phydev);
+}
+
+/*
+ * Temperature in millidegrees Celsius from the 10-bit sensor code N: the
+ * same curve as the LAN9645x/LAN966x PVT sensor (coefficients from
+ * drivers/hwmon/lan966x-hwmon.c), which matches Microchip's 32-point
+ * LAN8814 table to within 0.3 degrees C.
+ */
+static const struct polynomial lan8814_pvt_poly_N_to_temp = {
+	.terms = {
+		{4,  -34627, 1000, 1},
+		{3,  110230, 1000, 1},
+		{2, -191650, 1000, 1},
+		{1,  306040, 1000, 1},
+		{0,  -56197,    1, 1}
+	}
+};
+
+static int lan8814_hwmon_read(struct device *dev,
+			      enum hwmon_sensor_types type, u32 attr,
+			      int channel, long *val)
+{
+	struct phy_device *phydev = dev_get_drvdata(dev);
+	int ret;
+
+	if (type != hwmon_temp || attr != hwmon_temp_input)
+		return -EOPNOTSUPP;
+
+	/* Restart a sensor that a PHY reset has stopped */
+	ret = lan8814_pvt_lost(phydev);
+	if (ret < 0)
+		return ret;
+	if (ret) {
+		ret = lan8814_pvt_enable(phydev);
+		return ret ? ret : -ENODATA;
+	}
+
+	ret = lanphy_read_page_reg(phydev, LAN8814_PAGE_COMMON_REGS,
+				   LAN8814_PVT_DATA);
+	if (ret < 0)
+		return ret;
+
+	/* 0 until the first sample after enabling */
+	ret &= LAN8814_PVT_DATA_MASK;
+	if (!ret)
+		return -ENODATA;
+
+	*val = polynomial_calc(&lan8814_pvt_poly_N_to_temp, ret);
+	return 0;
+}
+
+static umode_t lan8814_hwmon_is_visible(const void *data,
+					enum hwmon_sensor_types type,
+					u32 attr, int channel)
+{
+	if (type == hwmon_temp && attr == hwmon_temp_input)
+		return 0444;
+	return 0;
+}
+
+static const struct hwmon_channel_info * const lan8814_hwmon_info[] = {
+	HWMON_CHANNEL_INFO(temp, HWMON_T_INPUT),
+	NULL
+};
+
+static const struct hwmon_ops lan8814_hwmon_ops = {
+	.is_visible = lan8814_hwmon_is_visible,
+	.read = lan8814_hwmon_read,
+};
+
+static const struct hwmon_chip_info lan8814_hwmon_chip_info = {
+	.ops = &lan8814_hwmon_ops,
+	.info = lan8814_hwmon_info,
+};
+
+/* One "lan8814" hwmon device per package, registered by the PHY that sets
+ * up the package and devm-managed on it.
+ */
+static int lan8814_hwmon_probe_once(struct phy_device *phydev)
+{
+	struct device *hwmon_dev;
+	int ret;
+
+	ret = lan8814_pvt_enable(phydev);
+	if (ret)
+		return ret;
+
+	hwmon_dev = devm_hwmon_device_register_with_info(&phydev->mdio.dev,
+							 "lan8814", phydev,
+							 &lan8814_hwmon_chip_info,
+							 NULL);
+	return PTR_ERR_OR_ZERO(hwmon_dev);
+}
+#else
+static void lan8814_pvt_restore(struct phy_device *phydev)
+{
+}
+
+static int lan8814_hwmon_probe_once(struct phy_device *phydev)
+{
+	return 0;
+}
+#endif
+
 static int lan8814_config_init(struct phy_device *phydev)
 {
 	struct kszphy_priv *lan8814 = phydev->priv;
@@ -4938,6 +5107,11 @@ static int lan8814_config_init(struct phy_device *phydev)
 
 	/* After micrel,led-mode: it selects extended mode itself */
 	lan8814_setup_led_enh_modes(phydev);
+
+	/* The QSGMII soft reset above, a PHY reset or resume can return the
+	 * package's temperature sensor to its stopped default.
+	 */
+	lan8814_pvt_restore(phydev);
 
 	return lan8814_rev_workaround(phydev);
 }
@@ -5219,6 +5393,13 @@ static int lan8814_probe(struct phy_device *phydev)
 		err = lan8814_ptp_probe_once(phydev);
 		if (err)
 			return err;
+
+		/* Only the sensor is lost if this fails */
+		err = lan8814_hwmon_probe_once(phydev);
+		if (err)
+			phydev_warn(phydev,
+				    "Failed to register die temperature sensor: %pe\n",
+				    ERR_PTR(err));
 	}
 
 	lan8814_ptp_init(phydev);
