@@ -85,6 +85,8 @@ tag `poe8-6.18.65-v1`.
 | 0042 | irqchip: lan9645x-oic: dispose of the IRQ mappings on unbind | Fixes a BSP bug found on hardware: each unbind left the domain's Linux IRQ numbers allocated (8 after the first removal, 3 after each later one). |
 | 0044 | net: dsa: lan9645x: wait for the devlink release before overlay teardown | Fixes a race found on hardware: DSA's devlink instance dropped its reference on the switch device from an RCU work, sometimes after the overlay had been destroyed. That logged "expected refcount 1 instead of 2 ... ethernet-switch@1" and then a use-after-free (`refcount_t` and `kobject_get` warnings) in `devlink_release` (3 of 43 removals). Adds `devlink_release_barrier()` to the devlink core (release works move from `system_percpu_wq` to their own workqueue) and calls it in `lan9645x_remove()`. |
 | 0046 | net: dsa: lan9645x: free the MDB and FDB entries on teardown | Fixes a BSP leak found on hardware: DSA drops the CPU port's host multicast entries ("Cleaning up multicast address") without calling `.port_mdb_del`, and the driver's teardown only destroyed its mutexes, so four 64-byte MDB entries leaked per overlay removal. Teardown now frees the MDB, PGID and FDB entry lists. |
+| 0050 | net: dsa: lan9645x: expose the die temperature through hwmon | hwmon device `lan9645x` (`temp1_input`) from the CHIP_TOP PVT sensor. See section 7. |
+| 0051 | net: phy: micrel: lan8814: expose the die temperature through hwmon | One hwmon device `lan8814` per LAN8814 package (`temp1_input`) from the extended page 4 PVT sensor. See section 7. |
 
 DT binding documentation for each new or changed driver is in the same
 patch as the driver (`Documentation/devicetree/bindings/...`).
@@ -345,6 +347,43 @@ tag_lan9645x
 mchp_lan9645x
 ```
 
+### Die temperatures (hwmon)
+
+Two hwmon devices report die temperatures, each with `temp1_input` in
+millidegrees Celsius. Find them by `name` under `/sys/class/hwmon/`; the
+`hwmonN` numbers are not stable.
+
+| `name` | Sensor | Registered by | Lifetime |
+|---|---|---|---|
+| `lan9645x` | Switch CHIP_TOP PVT sensor (DS00006065 §4.23.3.5) | `mchp_lan9645x` probe | Switch device (overlay loaded) |
+| `lan8814` | LAN8814 package PVT sensor, extended page 4 (AN4284 §2.1.56–2.1.71) | the LAN8814 PHY that sets up the package | That PHY device (overlay loaded) |
+
+Both convert the 10-bit sensor code with the LAN966x PVT polynomial from
+`drivers/hwmon/lan966x-hwmon.c` (lib/polynomial). Microchip's 32-point
+LAN8814 table follows the same curve to within 0.3 °C.
+
+* **Switch:** the driver sets `PVT_SENSOR_CFG.SAMPLE_ENA` at probe and
+  clears it on unbind. `PVT_CLK_CFG` (138, for the 165.625 MHz core clock),
+  `TRIM_VAL` and `CONTINUOUS_MODE` keep their reset defaults. A read
+  returns `-ENODATA` until `PVT_SENSOR_STAT.DATA_VALID` is set, about 16 ms
+  after enabling. The hwmon device is registered before the DSA tree is
+  set up, so it is there even if the tree never completes. Failing to
+  register it only logs a warning.
+* **LAN8814:** Microchip's MEPA sequence (`lan8814_pvt_init`): EP4.396 = 1
+  (thermal comparator on; without it nothing is sampled), EP4.394 = 10 ms
+  sample time, then clear EP4.384 bit 0 (`SEL_ENA`). The value is EP4.392
+  bits 9:0, which read 0 (`-ENODATA`) until the first sample. A PHY reset
+  returns EP4.384 to 0x0f01. `config_init` (run after every reset and on
+  resume) restores the sensor if so, and a read that finds it lost
+  restarts it and returns `-ENODATA`. EP4.406 (PSEL25) is never written:
+  this board runs VDDAH at 3.3 V, and setting PSEL25 can damage the chip.
+  Trim, thresholds and the interrupt mask (EP4.390 = 0x1f) are left alone.
+* Both are devm-managed and go away when their device unbinds, e.g. on
+  overlay removal. No DT or binding change is needed.
+* Kconfig: `NET_DSA_MICROCHIP_LAN9645X` and `MICREL_PHY` now depend on
+  `HWMON || HWMON=n` and select `POLYNOMIAL` if `HWMON` is set. With
+  `HWMON=n`, both drivers build without the sensors.
+
 ## 8. Building
 
 Cross-compiled out of tree (the source tree is left clean):
@@ -479,6 +518,13 @@ The series was accepted on that basis and tagged `poe8-6.18.67-v1`. The
 final results of the full hardware run (boot, switch probe and link,
 overlay load/unload, reboot/shutdown cycling and jack LEDs) are still
 pending. Record them here when they are in.
+
+**Die temperatures (0050/0051, 2026-12-09), build only:** full build with
+the PoE8 config, no errors or warnings. `W=1` is clean for the new code,
+and both drivers also build with `HWMON=n`. **Not yet verified on
+hardware.** Expected at room temperature, from earlier direct register
+reads: switch about 80 °C (code about 623), LAN8814 about 55 °C (code
+about 468), sample noise about ±1.5 °C.
 
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). `dt_binding_check` was
