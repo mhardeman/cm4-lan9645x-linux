@@ -519,12 +519,22 @@ final results of the full hardware run (boot, switch probe and link,
 overlay load/unload, reboot/shutdown cycling and jack LEDs) are still
 pending. Record them here when they are in.
 
-**Die temperatures (0050/0051, 2026-12-09), build only:** full build with
-the PoE8 config, no errors or warnings. `W=1` is clean for the new code,
-and both drivers also build with `HWMON=n`. **Not yet verified on
-hardware.** Expected at room temperature, from earlier direct register
-reads: switch about 80 °C (code about 623), LAN8814 about 55 °C (code
-about 468), sample noise about ±1.5 °C.
+**Die temperatures (0050/0051), verified on hardware (2026-12-09):** full
+build with the PoE8 config, no errors or warnings. `W=1` is clean for the
+new code, and both drivers also build with `HWMON=n`. On the
+mdh-cm4-switch-poe-3 Rev 3.00 board, at room temperature, `lan9645x` read
+81.7 °C and `lan8814` 55.2 °C. These match earlier direct register reads
+(switch about 80 °C, code about 623; LAN8814 about 55 °C, code about 468)
+within the sensors' ±1.5 °C sample noise. Also on the bench:
+* `lan8814` read correctly before and after a link down/up on `lan5`.
+* After a full power cycle of the switch domain, both hwmon devices came
+  back and read correctly.
+* Through the poe8 daemon's controlled restarts, all services restored
+  correctly, the hwmon devices returned each time, and the kernel log
+  showed nothing unexpected.
+
+Not exercised: suspend/resume, and a LAN8814 reset with the overlay still
+loaded. The code restores the PHY sensor in both cases.
 
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). `dt_binding_check` was
