@@ -473,9 +473,12 @@ are expected and do not mean a leak.
   the 6.18.65 builds and apply to the new base DTB. The overlay-warning
   simulation again finds no property changed on a base-tree node.
 
-The rebased kernel is **not yet verified on hardware**. Repeat the boot,
-switch probe and link, overlay load/unload, reboot/shutdown cycling and
-jack LED checks before relying on it.
+**On hardware (2026-12-08): presumptive pass.** Key checks of the rebased
+kernel were run on the mdh-cm4-switch-poe-3 Rev 3.00 board and passed.
+The series was accepted on that basis and tagged `poe8-6.18.67-v1`. The
+final results of the full hardware run (boot, switch probe and link,
+overlay load/unload, reboot/shutdown cycling and jack LEDs) are still
+pending. Record them here when they are in.
 
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). `dt_binding_check` was
