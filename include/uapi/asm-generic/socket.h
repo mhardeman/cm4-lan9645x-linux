@@ -152,6 +152,16 @@
 
 #define SO_RIGHTS_NOTRUNC	85
 
+/*
+ * Microchip BSP: HSR/PRP redundancy info control message. Its number, 85,
+ * predates and overlaps upstream's SO_RIGHTS_NOTRUNC (an AF_UNIX
+ * setsockopt option). The two never meet in the kernel, because
+ * SCM_REDUNDANCY is only used as a SOL_SOCKET control-message type. It
+ * keeps 85 for compatibility with Microchip user space.
+ */
+#define SO_REDUNDANCY           85
+#define SCM_REDUNDANCY          SO_REDUNDANCY
+
 #if !defined(__KERNEL__)
 
 #if __BITS_PER_LONG == 64 || (defined(__x86_64__) && defined(__ILP32__))
