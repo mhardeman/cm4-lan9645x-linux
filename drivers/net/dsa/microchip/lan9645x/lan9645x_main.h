@@ -982,6 +982,16 @@ static inline void lan_rmw(u32 val, u32 mask, struct lan9645x *lan9645x,
 					addr, mask, val));
 }
 
+/* lan9645x_hwmon.c */
+#if IS_ENABLED(CONFIG_HWMON)
+int lan9645x_hwmon_init(struct lan9645x *lan9645x);
+#else
+static inline int lan9645x_hwmon_init(struct lan9645x *lan9645x)
+{
+	return 0;
+}
+#endif
+
 /* lan9645x_npi.c */
 void lan9645x_npi_port_init(struct lan9645x *lan9645x,
 			    struct dsa_port *cpu_port);

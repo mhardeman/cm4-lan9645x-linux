@@ -2732,6 +2732,14 @@ static int lan9645x_probe(struct platform_device *pdev)
 	if (err)
 		return dev_err_probe(dev, err, "Failed to request regmaps");
 
+	/* The die temperature sensor is chip-level: expose it whether or not
+	 * the DSA tree comes up. A failure here costs only the sensor.
+	 */
+	err = lan9645x_hwmon_init(lan9645x);
+	if (err)
+		dev_warn(dev, "Failed to register die temperature sensor: %pe\n",
+			 ERR_PTR(err));
+
 	ds = devm_kzalloc(dev, sizeof(*ds), GFP_KERNEL);
 	if (!ds)
 		return dev_err_probe(dev, -ENOMEM,
