@@ -42,6 +42,7 @@ mchp-lan9645x-objs := lan9645x_main.o \
 
 
 mchp-lan9645x-$(CONFIG_DEBUG_FS) += lan9645x_vcap_debugfs.o
+mchp-lan9645x-$(CONFIG_HWMON) += lan9645x_hwmon.o
 
 # Provide include files
 ccflags-y += -I$(srctree)/drivers/net/ethernet/microchip/vcap
