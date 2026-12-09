@@ -11,11 +11,11 @@ why. It is documentation only. Kbuild never descends into it, and
 | Switch | Microchip LAN9645x (e.g. LAN96459), managed over SPI |
 | External PHY | Microchip LAN8814 quad PHY, QSGMII (rev D) |
 | CPU conduit | BCM GENET (CM4 on-module PHY) → LAN9645x port |
-| Base | `rpi-6.18.y` @ `16ae2649dcfa` (Linux 6.18.65) |
+| Base | `rpi-6.18.y` @ `5958a3136819` (Linux 6.18.67). Originally developed on `16ae2649dcfa` (Linux 6.18.65) |
 | Feature source | Microchip UNG BSP `bsp-6.18-2026.09` (Linux 6.18.36) + 2 local pre-patches |
-| Branch | `mdh-linux-202612` (`poe8-lan9645x` points to the same commit) |
-| Kernel release | `6.18.65-ipifonypoe-v8` |
-| Work done | 2026-11-30 / 2026-12-01 |
+| Branch | `mdh-linux-6.18.67`. The 6.18.65 series is preserved as tag `poe8-6.18.65-v1` (branch `mdh-linux-202612`) |
+| Kernel release | `6.18.67-ipifonypoe-v8` |
+| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08 |
 
 Contents:
 
@@ -34,10 +34,12 @@ Contents:
 
 ## 1. Patch series
 
-The patch files are kept next to this repo in `cm4-poe8-linux/patches/`.
-They are the same as the commits on `mdh-linux-202612` after
-`16ae2649dcfa`. Each commit message names the Microchip BSP commits it
-came from.
+The patch files are kept next to this repo in
+`cm4-poe8-linux/patches-6.18.67/`. They are the same as the commits on
+`mdh-linux-6.18.67` after `5958a3136819`. Each commit message names the
+Microchip BSP commits it came from. The hardware-verified series on
+6.18.65 is kept in `cm4-poe8-linux/patches-6.18.65/` and as the annotated
+tag `poe8-6.18.65-v1`.
 
 ### Pre-existing local change
 
@@ -49,7 +51,7 @@ came from.
 
 | # | Patch | Notes |
 |---|---|---|
-| 0002 | net: add skb redundancy info and `SCM_REDUNDANCY` | HSR/PRP metadata (port, path id, seq nr, LSDU size) in `skb_shared_info`; `SO_REDUNDANCY` socket option for e.g. ptp4l over HSR. |
+| 0002 | net: add skb redundancy info and `SCM_REDUNDANCY` | HSR/PRP metadata (port, path id, seq nr, LSDU size) in `skb_shared_info`; `SO_REDUNDANCY` socket option for e.g. ptp4l over HSR. Its number, 85, overlaps upstream's `SO_RIGHTS_NOTRUNC` since 6.18.66 (see section 10). |
 | 0003 | net: bridge: mrp: extend MRP for hardware offload | Best-MAC, frame autogeneration helpers, interval-0 stop, port validation. |
 | 0004 | net: hsr: switchdev node offload, HSR-SAN redbox offload, PTP | New `SWITCHDEV_OBJ_ID_NODE_HSR`, proxy nodes, hwtstamp on the HSR master, redundancy info propagation. |
 | 0005 | net: switchdev: do not recurse into a DSA conduit | Uses a new `dsa_stubs` hook. |
@@ -134,6 +136,19 @@ patch as the driver (`Documentation/devicetree/bindings/...`).
     VCAP glue were converted to that scheme (`admin->vctrl` back-pointer,
     `mutex_init(&ctrl->lock)`). The resulting code was checked for nested
     locking; there is none.
+
+### Rebase onto 6.18.67 (2026-12-08)
+
+The series was rebased from `16ae2649dcfa` (6.18.65) onto `rpi-6.18.y`
+`5958a3136819` (6.18.67, 1,716 upstream commits). Fifteen upstream
+commits touched files the series changes (GENET, `skbuff.h`, `sock.h`,
+`sock.c`, `af_packet.c`, the socket UAPI header, irqchip Kconfig, and
+the overlay Makefile and README). All but one merged automatically. The
+one conflict was in `include/uapi/asm-generic/socket.h`: stable 6.18.66
+added `SO_RIGHTS_NOTRUNC` = 85, the number Microchip's `SO_REDUNDANCY` /
+`SCM_REDUNDANCY` uses. Both are kept (see section 10). `git range-diff`
+shows the other 46 patches unchanged in content. Only 0002 changed: the
+resolution and its commit message. No patch became empty.
 
 ## 3. Deliberate differences from the Microchip BSP
 
@@ -346,8 +361,9 @@ Toolchain used: `aarch64-linux-gnu-gcc` 15.2.0 (Ubuntu). Add `LOCALVERSION=`
 on the command line to drop the trailing `+` that the build adds when
 building from git.
 
-To reproduce the series on a fresh `rpi-6.18.y` checkout at `16ae2649dcfa`:
-`git am ../patches/00*.patch`.
+To reproduce the series on a fresh `rpi-6.18.y` checkout at `5958a3136819`:
+`git am ../patches-6.18.67/00*.patch`. For the original 6.18.65 series,
+use `16ae2649dcfa` and `../patches-6.18.65/`.
 
 ## 9. Verification performed
 
@@ -442,12 +458,42 @@ run-time unload testing is now fixed and verified on hardware. The
 "Cleaning up multicast address" lines that DSA logs on every removal
 are expected and do not mean a leak.
 
+**Rebase onto 6.18.67 (2026-12-08), build and DT checks only:**
+* Full `Image modules dtbs` build with the PoE8 config: no errors, no
+  warnings, no modpost errors. Release `6.18.67-ipifonypoe-v8+`. Every
+  option in `poe8_lan9645x.config` resolves as set. The other `.config`
+  changes from 6.18.65 come from RPi's own `bcm2711_defconfig` updates
+  (virtio, Yama, persistent keyrings, new sensor drivers), not from this
+  series.
+* `bcm2711-rpi-cm4-poe8.dtb` still differs from the new stock
+  `bcm2711-rpi-cm4.dtb` only by the removed SPI0 node, alias, labels and
+  dtparams. It is identical to the 6.18.65 build apart from phandle
+  numbering.
+* `mdh-cm4-net-lan9645x.dtbo` and `cm4-emmc2-hs200.dtbo` are identical to
+  the 6.18.65 builds and apply to the new base DTB. The overlay-warning
+  simulation again finds no property changed on a base-tree node.
+
+The rebased kernel is **not yet verified on hardware**. Repeat the boot,
+switch probe and link, overlay load/unload, reboot/shutdown cycling and
+jack LED checks before relying on it.
+
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). `dt_binding_check` was
-not run because dtschema is not installed.
+run on 2026-12-04. The errors it reports are in Microchip's LAN9645x
+binding YAMLs. They are accepted, and the bindings are deliberately left
+as the BSP has them, because the upstream bindings are still changing.
 
 ## 10. Known issues, caveats and TODO
 
+* **Socket option 85 is shared:** since 6.18.66, stable assigns 85 to
+  `SO_RIGHTS_NOTRUNC`, an AF_UNIX `setsockopt()` option. Microchip's
+  `SO_REDUNDANCY`/`SCM_REDUNDANCY` also uses 85. Both are defined. They
+  never meet in the kernel, because `SCM_REDUNDANCY` is only used as a
+  `SOL_SOCKET` control-message type (on transmit in `__sock_cmsg_send()`,
+  and on AF_PACKET receive). 85 is kept for binary compatibility with
+  Microchip user space. Revisit if a later Microchip BSP renumbers it.
+  HSR is disabled in hardware on the PoE8's LAN96459 SKU (`hsr_dis=1`), so
+  nothing on this board uses it today.
 * **UAPI not allocated upstream:** `SO_REDUNDANCY`/`SCM_REDUNDANCY` = 85,
   `IFLA_BRIDGE_MRP_START_TEST_BEST_MAC`, and `best_mac` in
   `struct br_mrp_start_test`. User space that uses these (Microchip's
