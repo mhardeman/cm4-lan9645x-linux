@@ -1,9 +1,10 @@
 # CM4 PoE8 kernel: changes relative to stock Raspberry Pi Linux
 
-This directory documents how this tree (`mdh-linux`) differs from the
-stock Raspberry Pi kernel (`raspberrypi/linux`, branch `rpi-6.18.y`), and
-why. It is documentation only. Kbuild never descends into it, and
-`make clean`/`mrproper`/`distclean` leave it alone.
+This README documents how this tree (`mdh-linux`, published as
+`mhardeman/cm4-lan9645x-linux` on GitHub) differs from the stock Raspberry
+Pi kernel (`raspberrypi/linux`, branch `rpi-6.18.y`), and why. It replaces
+Raspberry Pi's GitHub landing `README.md`. The kernel's own introduction is
+still in the plain-text `README` and in `Documentation/`.
 
 | | |
 |---|---|
