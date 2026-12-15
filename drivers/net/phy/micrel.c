@@ -2730,13 +2730,16 @@ static __always_inline int ksz886x_cable_test_fault_length(struct phy_device *ph
 
 	/* According to the data sheet the distance to the fault is
 	 * DELTA_TIME * 0.4 meters for ksz phys.
-	 * (DELTA_TIME - 22) * 0.8 for lan8814 and lan9645x phys.
+	 * (DELTA_TIME - 22) * 0.8 for lan8814 and lan9645x phys. A fault at
+	 * the connector can read below 22, so clamp it to zero rather than
+	 * report a negative distance, which the u32 fault length would turn
+	 * into some 43000 km.
 	 */
 	dt = FIELD_GET(data_mask, status);
 
 	if (phydev_id_compare(phydev, PHY_ID_LAN8814) ||
 	    phydev_id_compare(phydev, PHY_ID_LAN9645X))
-		return ((dt - 22) * 800) / 10;
+		return (max(dt, 22) - 22) * 80;
 	else
 		return (dt * 400) / 10;
 }
