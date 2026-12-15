@@ -14,9 +14,9 @@ still in the plain-text `README` and in `Documentation/`.
 | CPU conduit | BCM GENET (CM4 on-module PHY) → LAN9645x port |
 | Base | `rpi-6.18.y` @ `5958a3136819` (Linux 6.18.67). Originally developed on `16ae2649dcfa` (Linux 6.18.65) |
 | Feature source | Microchip UNG BSP `bsp-6.18-2026.12` (Linux 6.18.51). Originally ported from `bsp-6.18-2026.09` (Linux 6.18.36) + 2 local pre-patches, both of which are in 2026.12 |
-| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
+| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
 | Kernel release | `6.18.67-ipifonypoe-v8` |
-| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15 |
+| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes on 2026-12-15 |
 
 Contents:
 
@@ -43,10 +43,12 @@ Microchip BSP commits it came from. The hardware-verified series on
 tag `poe8-6.18.65-v1`.
 
 Patches 0001–0055 are the port of BSP 2026.09 (tag `poe8-6.18.67-v2` is
-at 0053). Patches 0056–0074 update it to BSP 2026.12; see
+at 0053). Patches 0056–0074 update it to BSP 2026.12 (tag
+`poe8-6.18.67-v3`); see
 [the update table](#update-to-microchip-ung-bsp-202612) below. Some
 earlier patches are reverted or partly replaced by the update, as their
-rows note.
+rows note. Patches 0075–0077 stop one LAN8814 port from disturbing the
+other three ([shared QSGMII link fixes](#shared-qsgmii-link-fixes)).
 
 ### Pre-existing local change
 
@@ -141,6 +143,19 @@ the patch named in brackets; 0067–0073 are local fixes.
 | 0072 | net: phy: micrel: lan8814: wait before the first cable test pair too | The LAN8814 has the same race, and measured a wrong distance on pair A. |
 | 0073 | net: dsa: lan9645x: silence a `-Woverflow` warning in the HSR PTP rule | `BIT_U32()` for a u32 mask; the generated code is identical. |
 | 0074 | README.md: record the BSP 2026.12 update | This documentation. |
+
+### Shared QSGMII link fixes
+
+RJ5–RJ8 (`lan5`–`lan8`) are the four ports of the LAN8814, joined to the
+switch by one QSGMII link on SerDes 0. Two places reset the whole link
+for work on a single port. Both date from the original port (v1), not
+from BSP 2026.12. Section 9 has the bench results.
+
+| # | Patch | Notes |
+|---|---|---|
+| 0075 | net: phy: micrel: lan8814: do the QSGMII soft reset once per package again | 0019 took the BSP's LAN8814 code, which lacks upstream `e027c218c482` (in 6.18.35). So every LAN8814 `config_init` reset the package's QSGMII interface (EP4.67): four times at each switch probe, and again on a PHY reset, resume or failed cable test. Restores upstream's `probe_once`/`init_once` split. |
+| 0076 | phy: microchip: lan9645x_serdes: keep a shared QSGMII serdes running | Bringing up any of `lan5`–`lan8` re-ran the full SerDes 0 setup, which holds RX and TX in reset for 1–2 ms. The other three lanes lost sync. The setup is now skipped while another enabled port uses the serdes. |
+| 0077 | README.md: record the shared QSGMII link fixes | This documentation. |
 
 ### Microchip pre-patches (already in the BSP tree used as the source)
 
@@ -240,6 +255,8 @@ AT91 and EVB DTs.
 | ethernet/microchip Makefile | `LAN966X_SWITCH_APPL` hook | dropped | Not relevant. |
 | irqchip / MFD Kconfig, Makefile | spaces in `select`s, no EOF newline | tidied | |
 | `drivers/phy/microchip/Makefile` | `:=` for each driver | `+=` | Lets more than one Microchip SerDes driver be enabled (the BSP already fixed this; kept). |
+| LAN8814 QSGMII soft reset | in every `config_init` | once per package, in the first `config_init` (0075) | As upstream `e027c218c482`. The reset is package-wide and interrupts the other three ports. |
+| `lan9645x_serdes` QSGMII setup | full setup, with RX/TX reset, each time a QSGMII port comes up | skipped while another enabled port uses the serdes (0076) | The reset drops sync on all four lanes. |
 | CuPHY LED blink mode | `CUPHY_LED_CFG.LED_BLINK_MODE` never written (reset value 0, tri-color mode) | port property `microchip,led-single-mode` sets it to 2, single LED mode (0033) | Boards with one LED per jack: tri-color mode spreads link speed across two LEDs. |
 | LAN8814 LED configuration | only `micrel,led-mode` (EP5.0 bit 6) | `microchip,led-enhanced-modes = <led1 led2>` also selects each LED's Enhanced Mode in EP5.1 (0035) | The board needs link/activity on one pin, which the strap modes do not give. |
 | `microchip,led-drive-mode` | CuPHY index and drive value used unchecked | index ≥ 5 or reserved drive value 2 is rejected with a warning (0033) | A bad index wrote to the wrong register. |
@@ -481,7 +498,8 @@ building from git.
 To reproduce the series on a fresh `rpi-6.18.y` checkout at `5958a3136819`:
 `git am ../patches-6.18.67/00*.patch`. For the BSP 2026.09 version, apply
 only 0001–0055 (tag `poe8-6.18.67-v2` is at 0053; 0054/0055 only move
-this README). For the original 6.18.65 series,
+this README). Tag `poe8-6.18.67-v3` is at 0074, before the shared QSGMII
+link fixes. For the original 6.18.65 series,
 use `16ae2649dcfa` and `../patches-6.18.65/`.
 
 ## 9. Verification performed
@@ -686,9 +704,12 @@ expected, and the driver retries it. Verified with kernel
   0072 pair A read 4.8 m or 5.6 m in 10 of 22 runs.
 * Empty CuPHY port: open on all pairs at 0 m in every checked run (13
   runs on the 0071 and 0072 kernels).
-* Ports with powered phones: OK on all pairs. On a LAN8814 port with a
-  phone the test used to end with no results, because the retries ran
-  out on link pulses; with 0072 it completes.
+* Ports with powered phones: OK on all pairs in the runs that finished.
+  On the LAN8814 port with a phone, the test had ended with no results on
+  the 0070/0071 kernel, because the retries ran out on link pulses. With
+  0072 it completed. Later runs showed that this varies from run to run
+  (see the 2026-12-15 results below and section 10), so 0072 did not fix
+  it.
 * A test takes about 0.33 s, including the 100 ms wait.
 
 A board observation, not a kernel one: on RJ1 a phone's 1 Gbps link
@@ -699,7 +720,59 @@ in the RJ1 path or cable.
 Not exercised on the 2026.12 update: poweroff, ptp4l synchronization,
 the switch features (tc flower/VCAP rules, TAS, frame preemption, FRER;
 HSR is disabled on this SKU), the jack LEDs, and suspend/resume. 0073
-was not in a tested kernel; it does not change the generated code.
+does not change the generated code; it is in the `v8-6` kernel tested
+below.
+
+**Shared QSGMII link fixes (0075/0076), 2026-12-15.** An external review
+reported that bringing one LAN8814 port up or down reset the QSGMII link
+of all four. Before the fix, on kernel `6.18.67-ipifonypoe-v8-5`, ftrace
+and the switch's PCS registers showed:
+* `ip link set lan5 down/up` called `serdes_set_mode()`, which resets
+  SerDes 0. Afterwards the out-of-sync sticky bit (`DEV_PCS1G_STICKY`
+  bit 0) was set on the `lan6` and `lan8` lanes. Their PCS link-down
+  counters did not move, and no other port lost carrier: the ports take
+  their link state from the PHY, not from in-band status. So the effect
+  was a gap in traffic of a few milliseconds, not a link drop.
+* `lan8814_config_init()`, and with it the unguarded QSGMII soft reset,
+  did not run on `ip link` or on a successful cable test. It ran at PHY
+  attach (each switch probe), on an MII BMCR reset, on resume, and when
+  a cable test failed. The review was right about the code, but not
+  about what triggers it.
+
+The PCS registers were read through regmap debugfs:
+`/sys/kernel/debug/regmap/spi7.0-dev<N>/registers`, offsets `68` (link
+status), `6c` (link-down count) and `70` (sticky). `dev5`–`dev8` are
+`lan7`, `lan8`, `lan5`, `lan6`. Nothing clears the sticky bits in
+this configuration, so only a reboot starts them from zero.
+
+Verified on hardware with kernel `6.18.67-ipifonypoe-v8-6` (0056–0076),
+with the phone on `lan7` at 10.10.60.17 as a live load:
+* 6 down/up cycles of the empty `lan5`, `lan6` and `lan8`, with
+  2 ms-interval pings to the phone throughout: 0 of 15,000 lost, and the
+  sticky bits and link-down counters of the other lanes stayed at 0.
+  `serdes_set_mode()` returned in about 6.5 µs; the full setup takes
+  about 18 ms.
+* With `lan5`, `lan6` and `lan8` administratively down, a down/up of
+  `lan7` ran the full setup (18.3 ms), and the phone came back. When the
+  three came back up, each skipped the setup, with no lost pings.
+* 20 overlay removals and reloads: each load probed the four LAN8814s
+  and ran `config_init` four times, and `phy_package_probe_once()` and
+  `phy_package_init_once()` each returned true once. So the QSGMII soft
+  reset ran once per package. After every reload all four lanes had link
+  and sync, the uplink was back in 4–9 s and the phone in 1–8 s. PTP
+  clocks, IRQs, debugfs and hwmon stayed level, and no suspicious
+  kernel messages were logged.
+* 5 reboots: back in 38–45 s. After each one all four lanes had link and
+  sync, the other lanes' sticky bits were clear, and the phone answered
+  20 of 20 pings. The kernel log was clean.
+* Cable tests, with pings to the phone running: the empty `lan5`, `lan6`
+  and `lan8` read open at 0 m on all pairs in 9 of 9 runs, with no lost
+  pings, and the empty CuPHY `lan2` likewise in 2 of 2. The CuPHY phones
+  on `lan3` and `lan4` gave 4 OK pairs in 5 of 6 runs, and 3 in the
+  other. The LAN8814 phone on `lan7` returned results (4 OK pairs) in only
+  1 of 8 runs. In a traced run that returned nothing, every pair read
+  "fail, link pulses" through all 20 retries. Neither fix touches the cable test
+  path; see section 10.
 
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). Within the 2026.12
@@ -744,9 +817,19 @@ as the BSP has them, because the upstream bindings are still changing.
 * **Cable test limits** (`ethtool --cable-test`): a powered link partner
   sends link pulses, which LinkMD reports as a failed test. The driver
   retries each pair up to 20 times, and a pair that never gets a quiet
-  moment is left without a result; `ethtool` still exits 0. Fault
+  moment is left without a result; `ethtool` still exits 0. With a
+  powered phone this happens often. The LAN8814 port with a phone gave
+  results in only 1 of 8 runs on 2026-12-15. Yet the same test, driven by
+  hand through MII ioctls with the same 100 ms wait, read the pairs as
+  normal (terminated) in 4 of 5 runs. The reason for the difference is not
+  known. The test is reliable on empty or unpowered cables. Fault
   distances use Microchip's `(DELTA_TIME - 22) × 0.8 m` and are clamped
   at 0 m, so an open at the jack reads 0 m.
+* **Shared QSGMII serdes:** since 0076, SerDes 0 is set up again only
+  when the port coming up is the only enabled one of `lan5`–`lan8`. A
+  lane stuck out of sync can be recovered only by taking all four ports
+  down, then bringing one up. The driver's lost-sync recovery
+  (`phy_calibrate()` from link down) has never applied to QSGMII.
 * With the stock `bcm2711_defconfig` (`BRIDGE=m`), the LAN9645x driver
   cannot be enabled. This is by design; use the fragment.
 * `pinctrl-microchip-sgpio` holds a raw spinlock in its IRQ-type path. That
