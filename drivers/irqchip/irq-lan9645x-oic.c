@@ -114,7 +114,6 @@ static const struct regmap_irq lan9645x_irqs[] = {
 	LAN9645X_IRQ(LIRQ_SEMA7),
 	LAN9645X_IRQ(LIRQ_UVOV),
 	LAN9645X_IRQ(LIRQ_WDT),
-	[LAN9645X_NUM_IRQ] = { 0 },
 };
 
 struct lan9645x_oic_match_data {
@@ -251,8 +250,13 @@ static int lan9645x_oic_domain_map(struct irq_domain *h, unsigned int virq,
 				   irq_hw_number_t hwirq)
 {
 	struct lan9645x_oic_data *oic = h->host_data;
+	const struct lan9645x_oic_match_data *d = oic->mdata;
 
 	dev_dbg(oic->dev, "domain_map virq=%u hwirq=%lu", virq, hwirq);
+
+	/* Source 0 (port module) and gaps have no interrupt to deliver */
+	if (hwirq >= d->num_irqs || !d->irqs[hwirq].mask)
+		return -EINVAL;
 
 	irq_set_chip_data(virq, oic);
 	irq_set_chip(virq, oic->chip);
@@ -465,8 +469,18 @@ static int lan9645x_oic_probe(struct platform_device *pdev)
 		}
 	}
 
-	if (oic->drv_mode)
-		regmap_write(oic->map, d->ext_dst_intr_drv, oic->drv_mode);
+	if (oic->dst_target > LIRQ_DEST_EXT3)
+		return dev_err_probe(dev, -EINVAL,
+				     "invalid microchip,dst_target %u\n",
+				     oic->dst_target);
+
+	/* EXT_DST_INTR_DRV has one bit per external destination */
+	if (oic->dst_target >= LIRQ_DEST_EXT0) {
+		u32 bit = BIT(oic->dst_target - LIRQ_DEST_EXT0);
+
+		regmap_update_bits(oic->map, d->ext_dst_intr_drv, bit,
+				   oic->drv_mode ? bit : 0);
+	}
 
 	domain = devm_irq_domain_instantiate(dev, &d_info);
 	if (IS_ERR(domain)) {
