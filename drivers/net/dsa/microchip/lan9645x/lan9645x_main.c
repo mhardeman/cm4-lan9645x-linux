@@ -1003,7 +1003,12 @@ static int lan9645x_port_setup(struct dsa_switch *ds, int port)
 	if (port >= LAN9645X_NUM_CUPHY)
 		return 0;
 
-	coma = !dsa_port_is_user(dp) ||
+	/* Only a CuPHY nothing uses is parked. A CPU or DSA port can run
+	 * over its CuPHY too (on the CM4 PoE8 the CPU port is CuPHY 0, cabled
+	 * to the host's own PHY), and DSA calls .port_setup for those ports
+	 * as well.
+	 */
+	coma = dsa_port_is_unused(dp) ||
 	       lan9645x->ports[port]->phy_mode != PHY_INTERFACE_MODE_GMII;
 
 	lan_rmw(CHIP_TOP_CUPHY_PORT_CFG_COMA_MODE_SET(coma),
