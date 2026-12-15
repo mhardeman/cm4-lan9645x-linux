@@ -2677,6 +2677,30 @@ static int lan8814_cable_test_start(struct phy_device *phydev)
 			  BMCR_SPEED1000 | BMCR_FULLDPLX);
 }
 
+/* Measured on the lan8814 and the lan9645x internal PHY: 20 ms is too short,
+ * 50 ms is enough.
+ */
+#define LAN8814_CABLE_TEST_SETTLE_MS		100
+
+static int lan8814_cable_test_start_settle(struct phy_device *phydev)
+{
+	int ret;
+
+	ret = lan8814_cable_test_start(phydev);
+	if (ret)
+		return ret;
+
+	/* The first pair's test request otherwise arrives while the PHY is
+	 * still leaving autonegotiation. The lan9645x PHY drops it, and the
+	 * diagnostic register reads back finished with status normal, so
+	 * pair A is reported OK whatever is connected. The lan8814 runs it,
+	 * but measures a wrong distance.
+	 */
+	msleep(LAN8814_CABLE_TEST_SETTLE_MS);
+
+	return 0;
+}
+
 static int ksz886x_cable_test_start(struct phy_device *phydev)
 {
 	if (phydev->dev_flags & MICREL_KSZ8_P1_ERRATA)
@@ -7361,11 +7385,6 @@ static void lan8842_get_phy_stats(struct phy_device *phydev,
 
 #define LAN9645X_LOOPBACK_SETTLE_MS		1000
 
-/* LinkMD drops a test started within ~20 ms of disabling autonegotiation;
- * 50 ms was enough in bench measurements.
- */
-#define LAN9645X_CABLE_TEST_SETTLE_MS		100
-
 static const struct lanphy_reg_data force_dac_tx_errata[] = {
 	/* Force channel A/B/C/D TX on */
 	{ LAN8814_PAGE_POWER_REGS,
@@ -7482,24 +7501,6 @@ static int lan9645x_set_loopback(struct phy_device *phydev, bool enable,
 		return ret;
 
 	msleep(LAN9645X_LOOPBACK_SETTLE_MS);
-
-	return 0;
-}
-
-static int lan9645x_cable_test_start(struct phy_device *phydev)
-{
-	int ret;
-
-	ret = lan8814_cable_test_start(phydev);
-	if (ret)
-		return ret;
-
-	/* The first pair's test request otherwise arrives while the PHY is
-	 * still leaving autonegotiation. LinkMD drops it, and the diagnostic
-	 * register reads back finished with status normal, so pair A is
-	 * reported OK whatever is connected.
-	 */
-	msleep(LAN9645X_CABLE_TEST_SETTLE_MS);
 
 	return 0;
 }
@@ -7753,7 +7754,7 @@ static struct phy_driver ksphy_driver[] = {
 	.resume		= kszphy_resume,
 	.config_intr	= lan8814_config_intr,
 	.handle_interrupt = lan8814_handle_interrupt,
-	.cable_test_start	= lan8814_cable_test_start,
+	.cable_test_start	= lan8814_cable_test_start_settle,
 	.cable_test_get_status	= ksz886x_cable_test_get_status,
 	.get_sqi	= lan8814_get_sqi,
 	.get_sqi_max	= lan8814_get_sqi_max,
@@ -7789,7 +7790,7 @@ static struct phy_driver ksphy_driver[] = {
 	.set_tunable	= lan8842_set_tunable,
 	.get_phy_stats	= lan9645x_get_phy_stats,
 	.set_loopback	= lan9645x_set_loopback,
-	.cable_test_start	= lan9645x_cable_test_start,
+	.cable_test_start	= lan8814_cable_test_start_settle,
 	.cable_test_get_status	= ksz886x_cable_test_get_status,
 }, {
 	PHY_ID_MATCH_MODEL(PHY_ID_LAN8841),
