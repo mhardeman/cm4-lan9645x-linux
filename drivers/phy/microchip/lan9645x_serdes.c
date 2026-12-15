@@ -444,6 +444,17 @@ static int serdes_set_mode(struct phy *phy, enum phy_mode mode, int submode)
 	if (submode == PHY_INTERFACE_MODE_QUSGMII)
 		needle.submode = PHY_INTERFACE_MODE_QSGMII;
 
+	/* A QSGMII serdes carries four ports, and the setup below resets its
+	 * RX and TX, which drops sync on every lane. If the serdes already
+	 * runs QSGMII and another enabled port uses it, leave it alone. The
+	 * switch powers the serdes on in port_enable, before phylink calls
+	 * here, so a power count above one means another enabled port.
+	 */
+	if (needle.submode == PHY_INTERFACE_MODE_QSGMII &&
+	    macro->mode == PHY_INTERFACE_MODE_QSGMII &&
+	    phy->power_count > 1)
+		return 0;
+
 	for (i = 0; i < d->num_muxes; i++) {
 		mux = &d->muxes[i];
 
