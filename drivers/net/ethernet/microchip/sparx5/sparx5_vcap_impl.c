@@ -250,7 +250,7 @@ static void sparx5_vcap_block_init(struct sparx5 *sparx5,
 {
 	_sparx5_vcap_range_init(sparx5, admin, admin->first_valid_addr,
 				admin->last_valid_addr -
-					admin->first_valid_addr);
+					admin->first_valid_addr + 1);
 }
 
 /* Get the keyset name from the sparx5 VCAP model */
@@ -1084,14 +1084,12 @@ static void sparx5_vcap_es2_cache_write(struct sparx5 *sparx5,
 }
 
 /* API callback used for writing to the VCAP cache */
-static void sparx5_vcap_cache_write(struct net_device *ndev,
-				    struct vcap_admin *admin,
+static void sparx5_vcap_cache_write(struct vcap_admin *admin,
 				    enum vcap_selection sel,
 				    u32 start,
 				    u32 count)
 {
-	struct sparx5_port *port = netdev_priv(ndev);
-	struct sparx5 *sparx5 = port->sparx5;
+	struct sparx5 *sparx5 = admin->vctrl->priv;
 
 	switch (admin->vtype) {
 	case VCAP_TYPE_IS0:
@@ -1274,14 +1272,12 @@ static void sparx5_vcap_es2_cache_read(struct sparx5 *sparx5,
 }
 
 /* API callback used for reading from the VCAP into the VCAP cache */
-static void sparx5_vcap_cache_read(struct net_device *ndev,
-				   struct vcap_admin *admin,
+static void sparx5_vcap_cache_read(struct vcap_admin *admin,
 				   enum vcap_selection sel,
 				   u32 start,
 				   u32 count)
 {
-	struct sparx5_port *port = netdev_priv(ndev);
-	struct sparx5 *sparx5 = port->sparx5;
+	struct sparx5 *sparx5 = admin->vctrl->priv;
 
 	switch (admin->vtype) {
 	case VCAP_TYPE_IS0:
@@ -1303,12 +1299,10 @@ static void sparx5_vcap_cache_read(struct net_device *ndev,
 }
 
 /* API callback used for initializing a VCAP address range */
-static void sparx5_vcap_range_init(struct net_device *ndev,
-				   struct vcap_admin *admin, u32 addr,
+static void sparx5_vcap_range_init(struct vcap_admin *admin, u32 addr,
 				   u32 count)
 {
-	struct sparx5_port *port = netdev_priv(ndev);
-	struct sparx5 *sparx5 = port->sparx5;
+	struct sparx5 *sparx5 = admin->vctrl->priv;
 
 	_sparx5_vcap_range_init(sparx5, admin, addr, count);
 }
@@ -1371,12 +1365,10 @@ static void sparx5_vcap_es2_update(struct sparx5 *sparx5,
 }
 
 /* API callback used for updating the VCAP cache */
-static void sparx5_vcap_update(struct net_device *ndev,
-			       struct vcap_admin *admin, enum vcap_command cmd,
+static void sparx5_vcap_update(struct vcap_admin *admin, enum vcap_command cmd,
 			       enum vcap_selection sel, u32 addr)
 {
-	struct sparx5_port *port = netdev_priv(ndev);
-	struct sparx5 *sparx5 = port->sparx5;
+	struct sparx5 *sparx5 = admin->vctrl->priv;
 
 	switch (admin->vtype) {
 	case VCAP_TYPE_IS0:
@@ -1456,11 +1448,10 @@ static void sparx5_vcap_es2_move(struct sparx5 *sparx5,
 }
 
 /* API callback used for moving a block of rules in the VCAP */
-static void sparx5_vcap_move(struct net_device *ndev, struct vcap_admin *admin,
-			     u32 addr, int offset, int count)
+static void sparx5_vcap_move(struct vcap_admin *admin, u32 addr, int offset,
+			     int count)
 {
-	struct sparx5_port *port = netdev_priv(ndev);
-	struct sparx5 *sparx5 = port->sparx5;
+	struct sparx5 *sparx5 = admin->vctrl->priv;
 	enum vcap_command cmd;
 	u16 mv_num_pos;
 	u16 mv_size;
@@ -2056,6 +2047,7 @@ int sparx5_vcap_init(struct sparx5 *sparx5)
 	ctrl->stats = consts->vcap_stats;
 	/* Setup callbacks to allow the API to use the VCAP HW */
 	ctrl->ops = &sparx5_vcap_ops;
+	ctrl->priv = sparx5;
 
 	INIT_LIST_HEAD(&ctrl->list);
 	mutex_init(&ctrl->lock);
