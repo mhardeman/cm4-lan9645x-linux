@@ -92,7 +92,7 @@ void lan9645x_npi_cpuq_redirect(struct lan9645x *lan9645x, bool enable)
 	lan_wr(QS_XTR_FLUSH_FLUSH_SET(BIT(0)), lan9645x, QS_XTR_FLUSH);
 
 	err = lan9645x_rd_poll_timeout(lan9645x, QSYS_SW_STATUS(CPU_PORT), val,
-				      !QSYS_SW_STATUS_EQ_AVAIL_GET(val));
+				       !QSYS_SW_STATUS_EQ_AVAIL_GET(val));
 	if (err)
 		dev_err(lan9645x->dev, "CPU port %d flush timeout\n", CPU_PORT);
 
