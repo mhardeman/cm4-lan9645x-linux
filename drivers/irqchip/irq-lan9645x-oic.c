@@ -140,9 +140,10 @@ struct lan9645x_oic_data {
 	struct irq_domain *domain;
 	int irq;
 
-	unsigned int *sbuf; /* status buffer */
+	unsigned int *sbuf; /* status buffer, used only by the IRQ thread */
 	unsigned int *mbuf; /* mask buffer */
 	unsigned int *ins;  /* installed irqs */
+	unsigned int *unmasked; /* sources unmasked at the last bus sync */
 
 	const struct irq_chip *chip;
 	const struct lan9645x_oic_match_data *mdata;
@@ -216,13 +217,23 @@ static void lan9645x_oic_irq_bus_sync_unlock(struct irq_data *data)
 	int i;
 
 	for (i = 0; i < d->num_regs; i++) {
-		/* Map enabled IRQs to configured destination */
-		if (~oic->mbuf[i])
-			lan_wr(oic, d->dst_map_base, i, ~oic->mbuf[i]);
-		/* Disable masked interrupts, clear sticky and enable unmasked */
+		u32 ena = oic->ins[i] & ~oic->mbuf[i];
+		u32 newly = ena & ~oic->unmasked[i];
+
+		/* Map the enabled sources, and only those, to the destination.
+		 * Written even when none is enabled, so a source that is
+		 * disabled but enabled again in hardware cannot assert it.
+		 */
+		lan_wr(oic, d->dst_map_base, i, ena);
 		lan_wr(oic, d->clr_base, i, oic->ins[i] & oic->mbuf[i]);
-		lan_wr(oic, d->sticky_base, i, oic->ins[i] & ~oic->mbuf[i]);
-		lan_wr(oic, d->ena_base, i, oic->ins[i] & ~oic->mbuf[i]);
+		/* Drop what newly unmasked sources latched while masked. The
+		 * sticky bits of sources that were already enabled belong to
+		 * the IRQ thread.
+		 */
+		if (newly)
+			lan_wr(oic, d->sticky_base, i, newly);
+		lan_wr(oic, d->ena_base, i, ena);
+		oic->unmasked[i] = ena;
 	}
 
 	mutex_unlock(&oic->lock);
@@ -268,7 +279,7 @@ static irqreturn_t lan9645x_oic_thread_fn(int virq, void *dev_id)
 	for (i = 0; i < d->num_regs; i++) {
 		oic->sbuf[i] = 0;
 		lan_rd(oic, d->status_base, i, &oic->sbuf[i]);
-		oic->sbuf[i] &= ~oic->mbuf[i];
+		oic->sbuf[i] &= ~READ_ONCE(oic->mbuf[i]);
 	}
 
 	/* Ack/disable active interrupts */
@@ -295,21 +306,32 @@ static irqreturn_t lan9645x_oic_thread_fn(int virq, void *dev_id)
 		}
 	}
 
-	/* Clear sticky and reenable */
+	/* Clear sticky and reenable. A source may have been disabled while
+	 * its handler ran: by free_irq() or disable_irq() elsewhere, or by
+	 * the core's spurious interrupt detector, which masks it without a
+	 * bus sync. Re-enable only what is still unmasked, under the bus
+	 * lock, so a bus sync cannot pass in between. Enabling a disabled
+	 * source would make it assert the destination with nothing to handle
+	 * it: an interrupt storm until the core disables the host line.
+	 */
+	mutex_lock(&oic->lock);
 	for (i = 0; i < d->num_regs; i++) {
+		u32 ena = oic->sbuf[i] & ~oic->mbuf[i];
+
 		if (!oic->sbuf[i])
 			continue;
 
 		lan_wr(oic, d->sticky_base, i, oic->sbuf[i]);
-		lan_wr(oic, d->ena_base, i, oic->sbuf[i]);
+		if (ena)
+			lan_wr(oic, d->ena_base, i, ena);
 	}
+	mutex_unlock(&oic->lock);
 
 	return IRQ_RETVAL(nhandled > 0);
 }
 
-static int lan9645x_oic_domain_init(struct irq_domain *d)
+static int lan9645x_oic_request_irq(struct lan9645x_oic_data *oic)
 {
-	struct lan9645x_oic_data *oic = d->host_data;
 	const char *name;
 
 	name = devm_kasprintf(oic->dev, GFP_KERNEL, "lan9645x-%s-oic",
@@ -322,18 +344,16 @@ static int lan9645x_oic_domain_init(struct irq_domain *d)
 					 IRQF_ONESHOT | IRQF_SHARED, name, oic);
 }
 
-/* devm teardown removes the IRQ domain and then frees the parent interrupt,
- * but irq_domain_remove() leaves every Linux IRQ number mapped into the
- * domain allocated, so each unbind leaked them. Registered after the domain
- * is instantiated, so it runs first: quiesce the parent interrupt (its
- * handler looks mappings up in the domain), then dispose of the mappings.
+/* irq_domain_remove() leaves every Linux IRQ number mapped into the domain
+ * allocated, so each unbind leaked them. Registered after the domain is
+ * instantiated and before the parent interrupt is requested, so devm runs
+ * it after freeing the parent interrupt (whose handler looks mappings up
+ * in the domain) and before removing the domain.
  */
 static void lan9645x_oic_dispose_mappings(void *data)
 {
 	struct lan9645x_oic_data *oic = data;
 	irq_hw_number_t hwirq;
-
-	disable_irq(oic->irq);
 
 	for (hwirq = 0; hwirq < oic->mdata->num_irqs; hwirq++) {
 		unsigned int virq = irq_find_mapping(oic->domain, hwirq);
@@ -352,7 +372,6 @@ static int lan9645x_oic_probe(struct platform_device *pdev)
 		.size = d->num_irqs,
 		.hwirq_max = d->num_irqs,
 		.ops = &lan9645x_domain_ops,
-		.init = lan9645x_oic_domain_init,
 	};
 	const struct regmap_config rmap_cfg = {
 		.reg_bits = 32,
@@ -395,6 +414,11 @@ static int lan9645x_oic_probe(struct platform_device *pdev)
 	oic->ins =
 		devm_kcalloc(dev, d->num_regs, sizeof(*oic->ins), GFP_KERNEL);
 	if (!oic->ins)
+		return -ENOMEM;
+
+	oic->unmasked = devm_kcalloc(dev, d->num_regs,
+				     sizeof(*oic->unmasked), GFP_KERNEL);
+	if (!oic->unmasked)
 		return -ENOMEM;
 
 	oic->dev = dev;
@@ -454,6 +478,14 @@ static int lan9645x_oic_probe(struct platform_device *pdev)
 	oic->domain = domain;
 
 	err = devm_add_action_or_reset(dev, lan9645x_oic_dispose_mappings, oic);
+	if (err)
+		return err;
+
+	/* Requested last, so devm frees it first on unbind and no handler
+	 * can run while the mappings are disposed of. Consumers of the domain
+	 * probe only after this driver has bound.
+	 */
+	err = lan9645x_oic_request_irq(oic);
 	if (err)
 		return err;
 
