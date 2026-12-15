@@ -29,7 +29,7 @@ static int lan9645x_ptp_hsr_dir_clf(struct lan9645x *lan9645x)
 	err = vcap_set_rule_set_keyset(rule, VCAP_KFS_NORMAL);
 	err |= vcap_rule_add_key_bit(rule, VCAP_KF_R_TAGGED_IS, VCAP_BIT_1);
 	err |= vcap_rule_add_key_u32(rule, VCAP_KF_IF_IGR_PORT_MASK,
-				     BIT(CPU_PORT), ~BIT(CPU_PORT));
+				     BIT_U32(CPU_PORT), ~BIT_U32(CPU_PORT));
 	err |= lan9645x_vcap_add_key_mac(rule, VCAP_KF_L2_SMAC, hsr->mac);
 	err |= vcap_rule_add_action_bit(rule, VCAP_AF_ISDX_REPLACE_ENA, VCAP_BIT_1);
 	err |= vcap_rule_add_action_u32(rule, VCAP_AF_ISDX_ADD_VAL, hsr->isdx);
