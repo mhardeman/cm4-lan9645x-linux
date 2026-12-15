@@ -13,10 +13,10 @@ still in the plain-text `README` and in `Documentation/`.
 | External PHY | Microchip LAN8814 quad PHY, QSGMII (rev D) |
 | CPU conduit | BCM GENET (CM4 on-module PHY) → LAN9645x port |
 | Base | `rpi-6.18.y` @ `5958a3136819` (Linux 6.18.67). Originally developed on `16ae2649dcfa` (Linux 6.18.65) |
-| Feature source | Microchip UNG BSP `bsp-6.18-2026.09` (Linux 6.18.36) + 2 local pre-patches |
-| Branch | `mdh-linux-6.18.67`. The 6.18.65 series is preserved as tag `poe8-6.18.65-v1` (branch `mdh-linux-202612`) |
+| Feature source | Microchip UNG BSP `bsp-6.18-2026.12` (Linux 6.18.51). Originally ported from `bsp-6.18-2026.09` (Linux 6.18.36) + 2 local pre-patches, both of which are in 2026.12 |
+| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
 | Kernel release | `6.18.67-ipifonypoe-v8` |
-| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08 |
+| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15 |
 
 Contents:
 
@@ -41,6 +41,12 @@ The patch files are kept next to this repo in
 Microchip BSP commits it came from. The hardware-verified series on
 6.18.65 is kept in `cm4-poe8-linux/patches-6.18.65/` and as the annotated
 tag `poe8-6.18.65-v1`.
+
+Patches 0001–0055 are the port of BSP 2026.09 (tag `poe8-6.18.67-v2` is
+at 0053). Patches 0056–0074 update it to BSP 2026.12; see
+[the update table](#update-to-microchip-ung-bsp-202612) below. Some
+earlier patches are reverted or partly replaced by the update, as their
+rows note.
 
 ### Pre-existing local change
 
@@ -77,15 +83,15 @@ tag `poe8-6.18.65-v1`.
 | 0019 | net: phy: micrel: LAN9645x internal PHY, LAN8814 fixes/PTP | `micrel` (built in) |
 | 0020 | net: dsa: microchip: LAN9645x switch driver | `mchp-lan9645x` |
 | 0025 | phy: microchip: lan9645x_serdes: add missing `MODULE_DEVICE_TABLE` | Fixes a BSP bug: without it the SerDes module is never autoloaded. |
-| 0027 | net: dsa: lan9645x: fix use-after-free on teardown and system shutdown | Fixes BSP bugs found on hardware: the frame-preemption work was never stopped, and on reboot/poweroff `spi-bcm2835`'s shutdown removes the switch without `.teardown`. |
+| 0027 | net: dsa: lan9645x: fix use-after-free on teardown and system shutdown | Fixes BSP bugs found on hardware: the frame-preemption work was never stopped, and on reboot/poweroff `spi-bcm2835`'s shutdown removes the switch without `.teardown`. **Reverted by 0057:** BSP 2026.12 rewrote the teardown; the shutdown half is redone as 0068. |
 | 0033 | net: dsa: lan9645x: add `microchip,led-single-mode` | New port property for CuPHY single-LED mode, plus range checks on `microchip,led-drive-mode`. See section 3. |
 | 0035 | net: phy: micrel: LAN8814 `microchip,led-enhanced-modes` | New PHY property: extended LED mode with a chosen Enhanced Mode per LED (EP5.0/EP5.1, AN4284). |
-| 0039 | mfd: lan9645x-spi: remove the debugfs directory on unbind | Fixes a BSP bug found on hardware: `/sys/kernel/debug/lan9645x` (the `mem` register file) stayed behind after the driver was removed, so the next probe could not create it. |
+| 0039 | mfd: lan9645x-spi: remove the debugfs directory on unbind | Fixes a BSP bug found on hardware: `/sys/kernel/debug/lan9645x` (the `mem` register file) stayed behind after the driver was removed, so the next probe could not create it. **Reverted by 0056:** BSP 2026.12 removes the directory itself (and renames it `lan9645x-<spi device>`); keeping both would free the dentry twice. |
 | 0040 | net: phy: micrel: lan8814: unregister the PTP clock on remove | Fixes a bug found on hardware: the LAN8814 package PHC (`/dev/ptpN`) was never unregistered, so it outlived the PHYs. Also stops the BSP's autoneg-restart work on remove. Applies to LAN8842 too. |
 | 0041 | net: dsa: lan9645x: drop the leaked port node references | Fixes a BSP bug found on hardware: every port node was pinned by an unused `fwnode_handle_get()`, so each overlay removal logged nine "expected refcount 1 instead of 2" errors and leaked the nodes. |
 | 0042 | irqchip: lan9645x-oic: dispose of the IRQ mappings on unbind | Fixes a BSP bug found on hardware: each unbind left the domain's Linux IRQ numbers allocated (8 after the first removal, 3 after each later one). |
 | 0044 | net: dsa: lan9645x: wait for the devlink release before overlay teardown | Fixes a race found on hardware: DSA's devlink instance dropped its reference on the switch device from an RCU work, sometimes after the overlay had been destroyed. That logged "expected refcount 1 instead of 2 ... ethernet-switch@1" and then a use-after-free (`refcount_t` and `kobject_get` warnings) in `devlink_release` (3 of 43 removals). Adds `devlink_release_barrier()` to the devlink core (release works move from `system_percpu_wq` to their own workqueue) and calls it in `lan9645x_remove()`. |
-| 0046 | net: dsa: lan9645x: free the MDB and FDB entries on teardown | Fixes a BSP leak found on hardware: DSA drops the CPU port's host multicast entries ("Cleaning up multicast address") without calling `.port_mdb_del`, and the driver's teardown only destroyed its mutexes, so four 64-byte MDB entries leaked per overlay removal. Teardown now frees the MDB, PGID and FDB entry lists. |
+| 0046 | net: dsa: lan9645x: free the MDB and FDB entries on teardown | Fixes a BSP leak found on hardware: DSA drops the CPU port's host multicast entries ("Cleaning up multicast address") without calling `.port_mdb_del`, and the driver's teardown only destroyed its mutexes, so four 64-byte MDB entries leaked per overlay removal. Teardown now frees the MDB, PGID and FDB entry lists. The FDB half was dropped in 0066: BSP 2026.12 removed that list. |
 | 0050 | net: dsa: lan9645x: expose the die temperature through hwmon | hwmon device `lan9645x` (`temp1_input`) from the CHIP_TOP PVT sensor. See section 7. |
 | 0051 | net: phy: micrel: lan8814: expose the die temperature through hwmon | One hwmon device `lan8814` per LAN8814 package (`temp1_input`) from the extended page 4 PVT sensor. See section 7. |
 
@@ -108,14 +114,45 @@ patch as the driver (`Documentation/devicetree/bindings/...`).
 | 0036 | overlays: `mdh-cm4-net-lan9645x`: link/activity LEDs on RJ5–RJ8 | The four LAN8814 PHY nodes get `microchip,led-enhanced-modes = <0 0>` (needs 0035). |
 | 0043 | overlays: `mdh-cm4-net-lan9645x`: order MIIM1 after the OIC | `mdio@40bc` gets its MIIM1 interrupt, so fw_devlink holds the bus back until the interrupt controller is bound. Without it the CuPHYs fall back to polling after every run-time reload. |
 
+### Update to Microchip UNG BSP 2026.12
+
+Brings the series from BSP `bsp-6.18-2026.09` to `bsp-6.18-2026.12`. See
+section 2 for how it was done. 0058–0066 take the BSP changes and amend
+the patch named in brackets; 0067–0073 are local fixes.
+
+| # | Patch | Notes |
+|---|---|---|
+| 0056 | Revert 0039 (MFD debugfs removal) | Replaced by the BSP's own fix in 0064. |
+| 0057 | Revert 0027 (teardown and shutdown fix) | Teardown half replaced by the BSP rewrite in 0066; shutdown half redone as 0068. |
+| 0058 | net: hsr (0004) | RX timestamp and leg passed on to the HSR master; PTP peer delay messages not forwarded around the ring; hwtstamp configuration taken from the first slave only. |
+| 0059 | net: dsa core hooks (0009) | RX PTP classification skipped when timestamping is off; `port_xmit_redundancy_src()` becomes `port_xmit_redundancy_ports()` (HSR shadow ports removed). |
+| 0060 | net: dsa: tag_lan9645x (0010) | VLAN handling on xmit and rcv, QoS class queueing, directed HSR by port mask, TX timestamp IDs in the skb control block. |
+| 0061 | net: microchip: VCAP, AFI and MRP libraries (0011) | VCAP callbacks lose their `net_device`, grow-on-demand and per-instance netlink platforms. New built-in libraries `MCHP_QOS_NL` (the shared QoS/FP/FRER netlink family) and `MCHP_MACT_DEBUGFS` (raw MAC table access). |
+| 0062 | pinctrl: ocelot (0013) | regmap-irq chip on sleeping buses. No effect on the PoE8: the overlay gives the pinctrl node no interrupts. |
+| 0063 | irqchip: lan9645x-oic (0014) | Host interrupt requested `IRQF_SHARED`. 0042 is kept. |
+| 0064 | mfd: lan9645x-spi (0015) | Per-instance debugfs directory `lan9645x-<spi device>` (`lan9645x-spi7.0` here), removed on unbind. |
+| 0065 | net: phy: micrel (0019) | CuPHY statistics, loopback and cable test. LAN8814: LP-variant detection, and a new write of EP28.4 `ANALOG_CONTROL_4` = 0x81e0 on non-LP parts such as the PoE8's. 0035, 0040 and 0051 are kept. |
+| 0066 | net: dsa: microchip: LAN9645x switch driver (0020) | 95 BSP commits: teardown rewrite, PTP and TAS fixes, some 20 tc flower/VCAP fixes, HSR shadow ports removed, frame preemption and FRER moved to `MCHP_QOS_NL`, devlink shared buffers and regions, per-instance resource names, CuPHYs of unused ports held in coma mode. 0033, 0041, 0044, 0050 and the MDB half of 0046 are kept. |
+| 0067 | net: dsa: lan9645x: do not hold the CuPHY of a CPU or DSA port in coma mode | Fixes the BSP's coma-mode change, which held the PoE8's CPU port CuPHY in coma mode and so kept the conduit link down. |
+| 0068 | net: dsa: lan9645x: stop the switch's async work at system shutdown | The shutdown half of 0027 on the new driver: processes the deferred switchdev work and stops the IRQs, works and PTP before devres frees the switch. |
+| 0069 | net: lan966x, sparx5: follow the 2026.12 VCAP library API | Client side of the VCAP API change for the upstream lan966x/sparx5 drivers in this tree, which otherwise no longer compile (they are not in the PoE8 config). |
+| 0070 | net: phy: micrel: lan9645x: wait before the first cable test pair | Fixes the BSP's new CuPHY cable test, which reported pair A OK whatever was connected (section 9). |
+| 0071 | net: phy: micrel: lan8814: clamp a negative cable fault distance | A fault at the connector was reported some 42949672 m away. Upstream bug, also on LAN8814. |
+| 0072 | net: phy: micrel: lan8814: wait before the first cable test pair too | The LAN8814 has the same race, and measured a wrong distance on pair A. |
+| 0073 | net: dsa: lan9645x: silence a `-Woverflow` warning in the HSR PTP rule | `BIT_U32()` for a u32 mask; the generated code is identical. |
+| 0074 | README.md: record the BSP 2026.12 update | This documentation. |
+
 ### Microchip pre-patches (already in the BSP tree used as the source)
+
+Both are part of BSP 2026.12 itself.
 
 * *mdhardeman patch for cpu port queue lockup*: fixes a switch lockup
   when the CPU conduit port goes down with a frame queued towards the CPU.
-  It is included in 0020.
+  It is included in 0020. BSP 2026.12 carries it as `cd079d216751`.
 * *Fixed data pointer increment in micrel phy lanphy_write_reg_data*:
   6.18.y stable already has the identical fix (`9447ddd8b924`). The two
-  merged into a single `data++`, verified, in 0019.
+  merged into a single `data++`, verified, in 0019. BSP 2026.12 carries
+  it as `b5a18464d206`.
 
 ## 2. How the port was done
 
@@ -153,13 +190,48 @@ added `SO_RIGHTS_NOTRUNC` = 85, the number Microchip's `SO_REDUNDANCY` /
 shows the other 46 patches unchanged in content. Only 0002 changed: the
 resolution and its commit message. No patch became empty.
 
+### Update to BSP 2026.12 (2026-12-14)
+
+BSP `bsp-6.18-2026.12` moves the BSP base from Linux 6.18.36 to 6.18.51.
+Of its 5,371 new commits, 5,093 are 6.18.37–6.18.51 stable, which 6.18.67
+already contains. 273 are Microchip's; 125 of those touch what this
+series ports, and the rest are lan966x, sparx5, lan969x, ocelot, macb,
+AT91 and EVB DTs.
+
+* The update is a set of commits on top of the 2026.09 series, not a new
+  port, so the hardware-verified history stays intact.
+* The BSP changes were applied per file with a 3-way merge
+  (`git merge-file`: ours = this tree, base = BSP 2026.09 with both
+  pre-patches, theirs = BSP 2026.12). That has the same effect as the
+  original `git apply -3`: stable fixes and local patches in the same
+  files are kept. They are grouped by subsystem like 0004–0020, and each
+  commit lists its BSP commits.
+* Superseded by the BSP and reverted: 0039, and the teardown half of 0027.
+  Merging 0039 with the BSP's own fix was textually clean but would have
+  freed the debugfs dentry twice.
+* Still needed, and kept: 0025, 0033, 0035, 0040–0042, 0044, the MDB half
+  of 0046, 0050, 0051, and the shutdown half of 0027 (redone as 0068).
+* Conflicts resolved:
+  * `lan9645x_main.c`: all from 0027 and 0044, resolved toward the BSP's
+    teardown. `lan9645x_remove()` keeps both the BSP's
+    `lan9645x_stats_free()` and 0044's `devlink_release_barrier()`.
+  * `lan9645x_mac.c`: the BSP version is taken. It removed the static
+    FDB entry list that half of 0046 freed.
+  * LAN9645x `Kconfig`/`Makefile`: this tree's `depends on` and hwmon
+    lines are kept next to the BSP's new `select`s and objects.
+  * `vcap_api.c`: one hunk; the BSP's version is taken. The BSP now uses
+    the same single `vcap_control` lock as this tree.
+* Not taken, as before: the `LAN966X_SWITCH_APPL` Makefile hook, and the
+  BSP's lan966x/sparx5 driver changes. This tree keeps the upstream
+  lan966x/sparx5 drivers and gives them only the VCAP API change (0069).
+
 ## 3. Deliberate differences from the Microchip BSP
 
 | Area | BSP | This tree | Reason |
 |---|---|---|---|
 | `skbuff.h`/`skbuff.c` | Carries an old "`skb_shinfo()->free`" patch | Not ported | Its rebase onto 6.18 undoes upstream's `skb_data_unref()` logic in `skb_release_data()`. Only the redundancy-info parts were taken. |
 | switchdev | Adds `SWITCHDEV_PORT_ATTR_GET` + `switchdev_*attr_get*()` | Not ported | Only used by bridge CFM (not ported). |
-| VCAP locking | per-instance `admin->lock` | stable's single `vctrl->lock` | Matches the 6.18.65 VCAP library. |
+| VCAP locking | per-instance `admin->lock` (2026.09) | stable's single `vctrl->lock` | Matches the 6.18.65 VCAP library. BSP 2026.12 made the same change, so the two now agree. |
 | `MCHP_MRP` Kconfig | no dependencies | `depends on BRIDGE=y \|\| BRIDGE=n`, `select AFI` | A built-in MRP library calls into the bridge and AFI. |
 | `NET_DSA_MICROCHIP_LAN9645X` | | `+ depends on BRIDGE=y \|\| BRIDGE=n`, `HSR \|\| HSR=n` | Avoids link failures (it selects built-in MRP and calls exported HSR functions). |
 | `NET_DSA_TAG_LAN9645X` | | `+ depends on BRIDGE \|\| BRIDGE=n`, `HSR \|\| HSR=n` | The tag driver calls into bridge and HSR. |
@@ -171,6 +243,10 @@ resolution and its commit message. No patch became empty.
 | CuPHY LED blink mode | `CUPHY_LED_CFG.LED_BLINK_MODE` never written (reset value 0, tri-color mode) | port property `microchip,led-single-mode` sets it to 2, single LED mode (0033) | Boards with one LED per jack: tri-color mode spreads link speed across two LEDs. |
 | LAN8814 LED configuration | only `micrel,led-mode` (EP5.0 bit 6) | `microchip,led-enhanced-modes = <led1 led2>` also selects each LED's Enhanced Mode in EP5.1 (0035) | The board needs link/activity on one pin, which the strap modes do not give. |
 | `microchip,led-drive-mode` | CuPHY index and drive value used unchecked | index ≥ 5 or reserved drive value 2 is rejected with a warning (0033) | A bad index wrote to the wrong register. |
+| CuPHY coma mode | CuPHY held in coma mode for any port that is not a user port, or not in `gmii` mode | only for an unused port, or one not in `gmii` mode (0067) | The PoE8's CPU port runs over CuPHY 0; in coma mode the conduit never links. |
+| System shutdown | `.shutdown` only frees the stats and calls `dsa_switch_shutdown()` | also processes deferred switchdev work and stops the IRQs, works and PTP (0068) | `spi-bcm2835` removes the switch at shutdown without `.teardown`; the works then ran on freed state. |
+| Cable test | LAN9645x tests pair A right after disabling autoneg; negative fault distances wrap | waits 100 ms first, on LAN9645x and LAN8814 (0070, 0072); distance clamped at 0 m (0071) | Pair A always read OK on the LAN9645x; distances of 42949672 m. |
+| lan966x, sparx5 | the BSP's own drivers, converted to the new VCAP API | upstream drivers with only the VCAP API change (0069) | Not used on the PoE8; kept as close to stock as possible, but buildable. |
 
 ## 4. What was not ported
 
@@ -211,6 +287,7 @@ make ARCH=arm64 bcm2711_defconfig poe8_lan9645x.config
 | `NET_SWITCHDEV`, `DCB`, `PTP_1588_CLOCK` | | y | Offload infrastructure |
 | `NET_SCH_CBS`, `NET_SCH_ETS`, `NET_SCH_TAPRIO`, `NET_ACT_VLAN`, `NET_ACT_GATE` | n | m | QoS/TSN offloads |
 | `VCAP`, `AFI`, `MCHP_MRP` | n | y | Microchip switchcore libraries (bool) |
+| `MCHP_QOS_NL`, `MCHP_MACT_DEBUGFS` | n | y | Shared QoS netlink family and MAC table debugfs (bool, BSP 2026.12). Selected by the switch driver, the second only with `DEBUG_FS`; not in the fragment |
 | `NET_DSA_TAG_LAN9645X`, `NET_DSA_MICROCHIP_LAN9645X` | n | m | Switch |
 | `MFD_MICROCHIP_LAN9645X_SPI`, `LAN9645X_OIC`, `PINCTRL_OCELOT`, `PINCTRL_MICROCHIP_SGPIO`, `PHY_LAN9645X_SERDES`, `MDIO_MSCC_MIIM`, `I2C_DESIGNWARE_PLATFORM`, `SFP` | n | m | Switch child devices |
 | `MICREL_PHY` | y | y | (Already built in.) LAN9645x internal PHYs + LAN8814 |
@@ -329,7 +406,7 @@ entry is required. Deferred probing handles any ordering.
 | `tag_lan9645x` | DSA core `request_module()` |
 
 Built in: GENET, micrel, phylink, PTP, generic PHY, DSA, bridge, HSR,
-VCAP/AFI/MRP. The MFD uses its own regmap bus, so `regmap-spi` is not
+VCAP/AFI/MRP, `mchp_qos_nl` and the MAC table debugfs library. The MFD uses its own regmap bus, so `regmap-spi` is not
 needed. Only loaded if the matching DT nodes are added:
 `i2c_designware_*`, `pinctrl_microchip_sgpio`, `sfp`. The tc
 classifiers/actions/qdiscs load on demand.
@@ -402,7 +479,9 @@ on the command line to drop the trailing `+` that the build adds when
 building from git.
 
 To reproduce the series on a fresh `rpi-6.18.y` checkout at `5958a3136819`:
-`git am ../patches-6.18.67/00*.patch`. For the original 6.18.65 series,
+`git am ../patches-6.18.67/00*.patch`. For the BSP 2026.09 version, apply
+only 0001–0055 (tag `poe8-6.18.67-v2` is at 0053; 0054/0055 only move
+this README). For the original 6.18.65 series,
 use `16ae2649dcfa` and `../patches-6.18.65/`.
 
 ## 9. Verification performed
@@ -518,7 +597,9 @@ kernel were run on the mdh-cm4-switch-poe-3 Rev 3.00 board and passed.
 The series was accepted on that basis and tagged `poe8-6.18.67-v1`. The
 final results of the full hardware run (boot, switch probe and link,
 overlay load/unload, reboot/shutdown cycling and jack LEDs) are still
-pending. Record them here when they are in.
+pending. Record them here when they are in. The BSP 2026.12 run below
+repeated boot, switch probe and link, overlay load/unload and reboot
+cycling on the updated kernel; the jack LEDs were not rechecked.
 
 **Die temperatures (0050/0051), verified on hardware (2026-12-09):** full
 build with the PoE8 config, no errors or warnings. `W=1` is clean for the
@@ -537,8 +618,94 @@ within the sensors' ±1.5 °C sample noise. Also on the bench:
 Not exercised: suspend/resume, and a LAN8814 reset with the overlay still
 loaded. The code restores the PHY sensor in both cases.
 
+**Update to BSP 2026.12 (0056–0074), build checks (2026-12-14/15):**
+* Full `Image modules dtbs` build with the PoE8 config: no errors and no
+  modpost errors. The one compiler warning, a `-Woverflow` in the BSP's
+  new `lan9645x_ptp_hsr.c`, is fixed by 0073; the object's disassembly is
+  identical before and after.
+* Every option in `poe8_lan9645x.config` resolves as set; `MCHP_QOS_NL`
+  and `MCHP_MACT_DEBUGFS` are selected automatically.
+* The upstream lan966x, sparx5 and lan969x drivers build with
+  `COMPILE_TEST` (0069). The cable-test fixes build cleanly with `W=1`.
+* `bcm2711-rpi-cm4-poe8.dtb` and all `.dtbo` files are byte-identical to
+  the 6.18.67 (BSP 2026.09) build. The update changes no DT source.
+* The exported patch files apply in order on `5958a3136819` and reproduce
+  the branch tree exactly.
+
+**On hardware (2026-12-14), mdh-cm4-switch-poe-3 Rev 3.00, kernel
+`6.18.67-ipifonypoe-v8-3` (0056–0069):** all passed.
+* After every load the CPU conduit linked at 1 Gbps, so 0067 works. Without
+  it the conduit's CuPHY would sit in coma mode.
+* The new per-instance names: debugfs `lan9645x-spi7.0` and
+  `lan9645x_sw-spi7.0` (with the new `mact` directory), IRQs
+  `lan9645x-spi7.0-{oic,ptp,ptp-ext,ana}`, VCAP netlink platform `spi7.0`.
+  The `mchp_qos_nl` family registers its platform as
+  `microchip,lan9645x-spi@0`.
+* Present: devlink shared buffers 0/1 and the regions `qsys_res_cfg` and
+  `qsys_res_stat`; the generic netlink families `mchp_vcap_nl`,
+  `mchp_afi` and `mchp_qos_nl`; 5 PTP clocks; both hwmon devices (switch
+  72–75 °C, LAN8814 about 55 °C).
+* The LAN8814 ports linked normally with the new `ANALOG_CONTROL_4`
+  value: the uplink, then on RJ8, held 1 Gbps through all the tests, and
+  a phone later moved to RJ7 linked at 1 Gbps.
+* CPU-port link down/up, the test that once locked the switch, now with
+  the BSP's MAC reset on link down: 10 renegotiations and 3 down/up cycles
+  of `eth0`. The network was back each time within 3–7 s, with no flush
+  timeouts or warnings.
+* 20 overlay removals and reloads with the daemon stopped, then 3 daemon
+  restarts. The network was back within 4–7 s each time. After every
+  reload there were 5 PTP clocks, 39 allocated IRQ numbers, both debugfs
+  directories and both hwmon devices. kmalloc-64 stayed level (about
+  19,200 objects). Unreclaimable slab rose by about 9 kB per reload, which
+  was not traced further. No warnings, OF errors, refcount errors or call
+  traces were logged.
+* 5 reboots (0068's shutdown path): each came back in 46–55 s with the
+  switch, its links and the daemon up and a clean kernel log. The board's
+  journal is not persistent and it has no pstore backend, so messages
+  logged during shutdown itself could not be read.
+* The switch PHC could be read, set, stepped and frequency-adjusted.
+
+**Cable test (0070–0072), 2026-12-14/15.** The BSP's new LAN9645x cable
+test reported pair A as OK on every run, on an empty port and on a cable
+with an unpowered phone at the far end, where pairs B–D correctly read
+open at 4.0 m and 5.6 m. The LinkMD register (0x12) was driven directly
+through MII ioctls, with a delay between disabling autonegotiation and
+starting pair A:
+
+| Delay | LAN9645x pair A | LAN8814 pair A |
+|---|---|---|
+| ~0 ms (the driver's timing) | status normal, data 0xff: the test did not run | open, data 0x1c (4.8 m) or 0x0e/0x0f |
+| 1–20 ms | fail, data 0x40 (the driver retries) | as at 0 ms |
+| ≥ 50 ms | open, data 0x16 (0 m) | open, data 0x15/0x16 (0 m) |
+
+With a powered phone attached, every pair reports fail with the
+link-pulse flag (data 0x10) while the phone sends link pulses. That is
+expected, and the driver retries it. Verified with kernel
+`6.18.67-ipifonypoe-v8-5` (0056–0072):
+* Empty LAN8814 ports: 18 of 18 runs open on all pairs at 0 m. Before
+  0072 pair A read 4.8 m or 5.6 m in 10 of 22 runs.
+* Empty CuPHY port: open on all pairs at 0 m in every checked run (13
+  runs on the 0071 and 0072 kernels).
+* Ports with powered phones: OK on all pairs. On a LAN8814 port with a
+  phone the test used to end with no results, because the retries ran
+  out on link pulses; with 0072 it completes.
+* A test takes about 0.33 s, including the 100 ms wait.
+
+A board observation, not a kernel one: on RJ1 a phone's 1 Gbps link
+dropped after 1.2 s, repeatedly, until the phone fell back to 100 Mbps.
+The same phone held 1 Gbps on RJ4 with the same kernel, so the cause is
+in the RJ1 path or cable.
+
+Not exercised on the 2026.12 update: poweroff, ptp4l synchronization,
+the switch features (tc flower/VCAP rules, TAS, frame preemption, FRER;
+HSR is disabled on this SKU), the jack LEDs, and suspend/resume. 0073
+was not in a tested kernel; it does not change the generated code.
+
 **Not yet done:** full runtime testing of the switch features, and
-building each commit on its own (bisectability). `dt_binding_check` was
+building each commit on its own (bisectability). Within the 2026.12
+update, 0059–0065 are known not to build the LAN9645x switch driver:
+0059 renames the DSA redundancy hook and 0061 changes the VCAP callbacks,
+and the driver is converted only in 0066. `dt_binding_check` was
 run on 2026-12-04. The errors it reports are in Microchip's LAN9645x
 binding YAMLs. They are accepted, and the bindings are deliberately left
 as the BSP has them, because the upstream bindings are still changing.
@@ -551,7 +718,8 @@ as the BSP has them, because the upstream bindings are still changing.
   never meet in the kernel, because `SCM_REDUNDANCY` is only used as a
   `SOL_SOCKET` control-message type (on transmit in `__sock_cmsg_send()`,
   and on AF_PACKET receive). 85 is kept for binary compatibility with
-  Microchip user space. Revisit if a later Microchip BSP renumbers it.
+  Microchip user space. BSP 2026.12 (on 6.18.51) still uses 85; revisit
+  if a later Microchip BSP renumbers it.
   HSR is disabled in hardware on the PoE8's LAN96459 SKU (`hsr_dis=1`), so
   nothing on this board uses it today.
 * **UAPI not allocated upstream:** `SO_REDUNDANCY`/`SCM_REDUNDANCY` = 85,
@@ -561,11 +729,29 @@ as the BSP has them, because the upstream bindings are still changing.
   is likewise not allocated upstream.
 * **Errors in the BSP binding docs:** the `microchip,lan9645x-switch` and
   `microchip,lan9645x` examples use the removed `LAN9645X_CU()` macro and
-  `reg = <0>` for MIIM nodes (see section 6).
+  `reg = <0>` for MIIM nodes (see section 6). Since BSP 2026.12 the switch
+  binding also still documents `microchip,shadow-ports`, which the driver
+  no longer reads. The PoE8 overlay never used it.
+* **Names changed in BSP 2026.12:** resources are now named after the SPI
+  device, `spi7.0` on the PoE8. The MFD debugfs directory `lan9645x` is
+  now `lan9645x-spi7.0` (register file `lan9645x-spi7.0/mem`), and the
+  switch's `lan9645x_sw` is `lan9645x_sw-spi7.0`. IRQs are
+  `lan9645x-spi7.0-*`, and VCAP netlink requests must name platform
+  `spi7.0`; requests that name `lan9645x` are rejected. Tools and scripts
+  that used the old names need updating, including the LED probe tool
+  mentioned in section 9. The earlier entries in section 9 use the names
+  of their time.
+* **Cable test limits** (`ethtool --cable-test`): a powered link partner
+  sends link pulses, which LinkMD reports as a failed test. The driver
+  retries each pair up to 20 times, and a pair that never gets a quiet
+  moment is left without a result; `ethtool` still exits 0. Fault
+  distances use Microchip's `(DELTA_TIME - 22) × 0.8 m` and are clamped
+  at 0 m, so an open at the jack reads 0 m.
 * With the stock `bcm2711_defconfig` (`BRIDGE=m`), the LAN9645x driver
   cannot be enabled. This is by design; use the fragment.
 * `pinctrl-microchip-sgpio` holds a raw spinlock in its IRQ-type path. That
   would be wrong over SPI, but SGPIO IRQs are not used on LAN9645x.
 * The `refs/mchp/bsp` ref in the local repo holds the fetched Microchip
-  history used for the 3-way merges. It can be deleted with
+  history (BSP 2026.09) used for the original 3-way merges. The 2026.12
+  update was merged from a separate checkout of the BSP. It can be deleted with
   `git update-ref -d refs/mchp/bsp`.
