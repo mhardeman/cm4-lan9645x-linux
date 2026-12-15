@@ -932,18 +932,6 @@ int lan9645x_stats_init(struct lan9645x *lan9645x)
 	return 0;
 }
 
-/* Stop the periodic statistics works without tearing down the stats state,
- * for use at system shutdown.
- */
-void lan9645x_stats_quiesce(struct lan9645x *lan9645x)
-{
-	if (!lan9645x->stats || !lan9645x->stats->queue)
-		return;
-
-	disable_delayed_work_sync(&lan9645x->stats->work);
-	disable_delayed_work_sync(&lan9645x->stats->vcap_work);
-}
-
 void lan9645x_stats_deinit(struct lan9645x *lan9645x)
 {
 	cancel_delayed_work_sync(&lan9645x->stats->work);

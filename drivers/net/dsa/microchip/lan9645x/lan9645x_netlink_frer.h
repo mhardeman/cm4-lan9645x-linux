@@ -99,6 +99,5 @@ int lan9645x_frer_init(struct lan9645x_nl_frer *frer);
 void lan9645x_frer_deinit(struct lan9645x_nl_frer *frer);
 int lan9645x_netlink_frer_init(struct lan9645x *lan9645x);
 void lan9645x_netlink_frer_uninit(void);
-void lan9645x_netlink_frer_quiesce(void);
 
 #endif /* __LAN9645X_NETLINK_FRER_H__ */
