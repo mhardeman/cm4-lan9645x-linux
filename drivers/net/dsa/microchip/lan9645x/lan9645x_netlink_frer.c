@@ -905,13 +905,6 @@ int lan9645x_netlink_frer_init(struct lan9645x *lan9645x)
 	return err;
 }
 
-/* Stop the periodic FRER counter work, for use at system shutdown */
-void lan9645x_netlink_frer_quiesce(void)
-{
-	if (nl_frer)
-		disable_delayed_work_sync(&nl_frer->cnt_work);
-}
-
 void lan9645x_netlink_frer_uninit(void)
 {
 	if (nl_frer)
