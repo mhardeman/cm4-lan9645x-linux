@@ -14,9 +14,9 @@ still in the plain-text `README` and in `Documentation/`.
 | CPU conduit | BCM GENET (CM4 on-module PHY) → LAN9645x port |
 | Base | `rpi-6.18.y` @ `5958a3136819` (Linux 6.18.67). Originally developed on `16ae2649dcfa` (Linux 6.18.65) |
 | Feature source | Microchip UNG BSP `bsp-6.18-2026.12` (Linux 6.18.51). Originally ported from `bsp-6.18-2026.09` (Linux 6.18.36) + 2 local pre-patches, both of which are in 2026.12 |
-| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v6` (shutdown teardown), `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
+| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v7` (MFD SPI fixes), `poe8-6.18.67-v6` (shutdown teardown), `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
 | Kernel release | `6.18.67-ipifonypoe-v8` |
-| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes, OIC interrupt fixes and shutdown teardown on 2026-12-15 |
+| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes, OIC interrupt fixes, shutdown teardown and MFD SPI fixes on 2026-12-15 |
 
 Contents:
 
@@ -52,7 +52,10 @@ other three ([shared QSGMII link fixes](#shared-qsgmii-link-fixes); tag
 `poe8-6.18.67-v4`). Patches 0078–0080 fix the LAN9645x interrupt
 controller ([OIC interrupt fixes](#oic-interrupt-fixes); tag
 `poe8-6.18.67-v5`). Patches 0081–0082 make system shutdown tear the
-switch down fully ([shutdown teardown](#shutdown-teardown)).
+switch down fully ([shutdown teardown](#shutdown-teardown); tag
+`poe8-6.18.67-v6`). Patches 0083–0087 fix the LAN9645x SPI
+multi-function driver ([MFD SPI fixes](#mfd-spi-fixes); tag
+`poe8-6.18.67-v7`).
 
 ### Pre-existing local change
 
@@ -189,6 +192,22 @@ IRQs, works and PHCs first. Section 9 has the bench results.
 | 0081 | net: dsa: lan9645x: tear the switch down fully at system shutdown | `.shutdown` now runs the remove path (`dsa_unregister_switch()`, as at every overlay removal), which DSA allows in place of `dsa_switch_shutdown()`. That stops and disconnects every port's phylink, including the CPU port's, which nothing stopped before: a CuPHY 0 link interrupt late in shutdown could reach freed switch state, or `phy_interrupt()` with a NULL driver. It also frees the PHY interrupts before the OIC unbinds; until now every reboot logged five `remove_proc_entry` warnings for them. 0068's list of works to stop goes. |
 | 0082 | README.md: record the shutdown teardown | This documentation. |
 
+### MFD SPI fixes
+
+The MFD (`lan9645x-spi`, 0015, updated by 0064) owns the SPI device:
+it sets up the chip's serial interface, resets the switch core, gives
+each child a regmap over its own SPI regmap bus, and has a debugfs file
+for raw register access. All four bugs fixed here come from the BSP, and
+none was seen on the PoE8. Section 9 has the review they came from.
+
+| # | Patch | Notes |
+|---|---|---|
+| 0083 | mfd: lan9645x-spi: read through a DMA-safe buffer and bound the padding | Reads went through a 22-byte stack buffer used as both TX and RX: not DMA-safe (spi-bcm2835 never uses DMA for transfers this short), uninitialised stack bytes clocked out on MOSI, and overrun when `spi-max-frequency` above 59.25 MHz needs more than 15 padding bytes. Now `spi_write_then_read()`, and probe refuses a clock that needs more than 15. |
+| 0084 | mfd: lan9645x-spi: make interface setup and reset polling robust | A latched sticky `IF_CFGSTAT.IF_STAT` failed the padding check with -ENODEV before the chip reset that would clear it; now cleared on write and only `IF_CFG` compared, with a warning if it latches again. The switch-core reset poll tested `BIT(1)`, which reads as `BIT(25)` while the interface is back in big-endian order; now it waits for the register to read 0. |
+| 0085 | mfd: lan9645x-spi: fix the debugfs register file | `-EFAULT` on a failed copy (a positive count was returned as success), copy only the 4 bytes used instead of `memdup_user()` of any size, and mode 0600 instead of 0666. |
+| 0086 | mfd: lan9645x-spi: match the SGPIO node at its register address | The SGPIO cell's `of_reg` was 0x40d4, inside the second MIIM block; the SIO registers, its resource and the binding's unit address are at 0x40e0. The PoE8 has no SGPIO node. |
+| 0087 | README.md: record the MFD SPI fixes | This documentation. |
+
 ### Microchip pre-patches (already in the BSP tree used as the source)
 
 Both are part of BSP 2026.12 itself.
@@ -298,6 +317,10 @@ AT91 and EVB DTs.
 | `microchip,led-drive-mode` | CuPHY index and drive value used unchecked | index ≥ 5 or reserved drive value 2 is rejected with a warning (0033) | A bad index wrote to the wrong register. |
 | CuPHY coma mode | CuPHY held in coma mode for any port that is not a user port, or not in `gmii` mode | only for an unused port, or one not in `gmii` mode (0067) | The PoE8's CPU port runs over CuPHY 0; in coma mode the conduit never links. |
 | System shutdown | `.shutdown` only frees the stats and calls `dsa_switch_shutdown()` | full teardown, as on unbind: `.shutdown` runs `.remove` (0081; replaces 0068) | `spi-bcm2835` removes the switch at shutdown without `.teardown`; works, the CPU port's phylink and the PHY interrupts then ran on, or pointed at, freed state. |
+| MFD SPI reads | 22-byte stack buffer for TX and RX; padding count not bounded | `spi_write_then_read()`; probe fails above 15 padding bytes (0083) | Stack buffers are not DMA-safe, leaked stack bytes on MOSI, and overran above 59.25 MHz. |
+| MFD interface setup | padding written alone and the whole `IF_CFGSTAT` compared; reset poll tests `SOFT_SWC_RST` | `IF_STAT` cleared and only `IF_CFG` compared; reset poll waits for 0 (0084) | A latched `IF_STAT` failed probe; the reset bit reads byte-swapped during the reset. |
+| MFD debugfs `mem` | mode 0666; failed copies returned as counts; whole write buffer duplicated | mode 0600, `-EFAULT`, 4-byte copy (0085) | |
+| SGPIO cell `of_reg` | 0x40d4 | 0x40e0 (0086) | The SIO registers start at 0x40e0. |
 | Cable test | LAN9645x tests pair A right after disabling autoneg; negative fault distances wrap | waits 100 ms first, on LAN9645x and LAN8814 (0070, 0072); distance clamped at 0 m (0071) | Pair A always read OK on the LAN9645x; distances of 42949672 m. |
 | lan966x, sparx5 | the BSP's own drivers, converted to the new VCAP API | upstream drivers with only the VCAP API change (0069) | Not used on the PoE8; kept as close to stock as possible, but buildable. |
 
@@ -536,7 +559,8 @@ To reproduce the series on a fresh `rpi-6.18.y` checkout at `5958a3136819`:
 only 0001–0055 (tag `poe8-6.18.67-v2` is at 0053; 0054/0055 only move
 this README). Tag `poe8-6.18.67-v3` is at 0074, before the shared QSGMII
 link fixes, tag `poe8-6.18.67-v4` at 0077, before the OIC interrupt
-fixes, and tag `poe8-6.18.67-v5` at 0080, before the shutdown teardown. For the original 6.18.65 series,
+fixes, tag `poe8-6.18.67-v5` at 0080, before the shutdown teardown, and
+tag `poe8-6.18.67-v6` at 0082, before the MFD SPI fixes. For the original 6.18.65 series,
 use `16ae2649dcfa` and `../patches-6.18.65/`.
 
 ## 9. Verification performed
@@ -913,6 +937,49 @@ Verified on hardware with kernel `6.18.67-ipifonypoe-v8-8` (0056–0081):
   same point after boot had no hang, no warnings and no oops; the
   shutdown itself took 3.6–4.3 s (about 8 s in 5 of them), as before.
   See section 10.
+
+**MFD SPI fixes (0083–0086), 2026-12-15.** A fourth external review
+reported five bugs in `lan9645x-spi.c`. All five hold, checked against
+the driver, the MFD core, `spi-bcm2835` and the LAN9645xF register
+reference; none matters at the PoE8's settings:
+* The read buffer: it overruns only above 59.25 MHz (the PoE8 runs
+  10 MHz, 3 padding bytes), and `spi-bcm2835` uses DMA only from 96
+  bytes. The review's note that the per-target regmaps are not
+  serialised is no bug as the code stands: each read has its own
+  buffer and `spi_sync()` serialises the bus. It would matter only for
+  a shared buffer, which `spi_write_then_read()` locks itself.
+* The reset poll: the register reference confirms that `SOFT_SWC_RST`
+  resets the serial interface to big-endian and 15 padding bytes. An
+  early end of the poll would fail the setup that follows, which never
+  happened in over 100 probes. The review's comparison with
+  `lan9645x_main.c` is wrong: that file does not poll this register.
+* `IF_STAT` is a sticky bit (type "he" in the register reference),
+  set only by a read with too few padding bytes.
+* SGPIO: the binding example's SGPIO and MIIM nodes have `reg = <0>`,
+  which matches no `of_reg`; the PoE8 overlay gives the MIIM nodes
+  their real addresses and has no SGPIO node.
+* debugfs: on this board `/sys/kernel/debug` is 0750 root:sudo, so the
+  0666 `mem` file was writable by the sudo group without sudo.
+
+Verified on hardware with kernel `6.18.67-ipifonypoe-v8-9` (0056–0086):
+* Every probe set up the interface with 3 padding bytes at 10 MHz, with
+  no `IF_STAT` warning: 42 setups over 21 probes (boot and 20 overlay
+  reloads). `IF_CFGSTAT` then read 0x3 and `IF_CTRL` 0x0.
+* debugfs `mem` (now 0600): `CHIP_ID`, `IF_CTRL` and `IF_CFGSTAT` read
+  the same as through the regmap debugfs; two values written to `GPR`
+  read back exactly; a 2-byte read gets -EINVAL; user `nobody` is
+  refused.
+* 20 overlay removals and reloads (`reload4.sh`): all passed, with the
+  OIC registers correct and interrupt delivery on every cycle, and
+  steady IRQ, debugfs and hwmon counts.
+* 10 reboots: no hangs, warnings or oops; full switch teardown in each,
+  and the shutdown itself took 3.5–4.1 s (once 7.4 s), as with v8-8.
+* 5,000 flood pings of 1,000 bytes to the phones on `lan4` and `lan7`:
+  none lost. The phone on `lan3` answered only two in three at flood
+  rate, while the switch counters showed every request sent to it and
+  no drops; at a normal rate it answered all.
+* Not exercised: a latched `IF_STAT`, a slow reset, and clocks above
+  59.25 MHz, none of which can be set up safely on the board.
 
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). Within the 2026.12
