@@ -14,9 +14,9 @@ still in the plain-text `README` and in `Documentation/`.
 | CPU conduit | BCM GENET (CM4 on-module PHY) → LAN9645x port |
 | Base | `rpi-6.18.y` @ `5958a3136819` (Linux 6.18.67). Originally developed on `16ae2649dcfa` (Linux 6.18.65) |
 | Feature source | Microchip UNG BSP `bsp-6.18-2026.12` (Linux 6.18.51). Originally ported from `bsp-6.18-2026.09` (Linux 6.18.36) + 2 local pre-patches, both of which are in 2026.12 |
-| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v7` (MFD SPI fixes), `poe8-6.18.67-v6` (shutdown teardown), `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
+| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v8` (MDIO controller fixes), `poe8-6.18.67-v7` (MFD SPI fixes), `poe8-6.18.67-v6` (shutdown teardown), `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
 | Kernel release | `6.18.67-ipifonypoe-v8` |
-| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes, OIC interrupt fixes, shutdown teardown and MFD SPI fixes on 2026-12-15 |
+| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes, OIC interrupt fixes, shutdown teardown and MFD SPI fixes on 2026-12-15; MDIO controller fixes on 2026-12-16 |
 
 Contents:
 
@@ -55,7 +55,9 @@ controller ([OIC interrupt fixes](#oic-interrupt-fixes); tag
 switch down fully ([shutdown teardown](#shutdown-teardown); tag
 `poe8-6.18.67-v6`). Patches 0083–0087 fix the LAN9645x SPI
 multi-function driver ([MFD SPI fixes](#mfd-spi-fixes); tag
-`poe8-6.18.67-v7`).
+`poe8-6.18.67-v7`). Patches 0088–0090 fix the MDIO controller driver
+([MDIO controller fixes](#mdio-controller-fixes); tag
+`poe8-6.18.67-v8`).
 
 ### Pre-existing local change
 
@@ -208,6 +210,20 @@ none was seen on the PoE8. Section 9 has the review they came from.
 | 0086 | mfd: lan9645x-spi: match the SGPIO node at its register address | The SGPIO cell's `of_reg` was 0x40d4, inside the second MIIM block; the SIO registers, its resource and the binding's unit address are at 0x40e0. The PoE8 has no SGPIO node. |
 | 0087 | README.md: record the MFD SPI fixes | This documentation. |
 
+### MDIO controller fixes
+
+The LAN9645x's two MIIM controllers (`mdio-mscc-miim`, clause 45 support
+added by 0012) run the MDIO buses of the LAN8814 (MIIM0) and the CuPHYs
+(MIIM1). Each has a command slot of depth one. The PoE8 issues only
+clause 22 frames on both buses, so the clause 45 bugs fixed here cannot
+occur on it in normal use. Section 9 has the review they came from.
+
+| # | Patch | Notes |
+|---|---|---|
+| 0088 | net: mdio: mscc-miim: sequence commands on the one-entry command slot | 0012's clause 45 accesses queued the data command right after the address command, without waiting for the slot (`MIIM_STAT_OPR_PEND`) to empty, and every access rewrote the start-of-frame field of `MII_CFG`, possibly while a frame was on the wire, and without `mii_status_offset` (wrong register on Seville). Now the driver waits for the slot before each command, keeps the last start-of-frame value and writes `MII_CFG` only when the clause changes and the controller is idle, and ends a read only when both `BUSY` and `OPR_PEND` are clear. Clause 22 accesses lose one register read each. |
+| 0089 | net: mdio: mscc-miim: do not take a failed status read as ready | The wait helpers read the status into a `u32`, so an error such as -EIO passed for "ready". Now an error ends the wait and is returned. Also gives `mscc_readx_poll_timeout()` its missing `else`. Both bugs are upstream. |
+| 0090 | README.md: record the MDIO controller fixes | This documentation. |
+
 ### Microchip pre-patches (already in the BSP tree used as the source)
 
 Both are part of BSP 2026.12 itself.
@@ -321,6 +337,8 @@ AT91 and EVB DTs.
 | MFD interface setup | padding written alone and the whole `IF_CFGSTAT` compared; reset poll tests `SOFT_SWC_RST` | `IF_STAT` cleared and only `IF_CFG` compared; reset poll waits for 0 (0084) | A latched `IF_STAT` failed probe; the reset bit reads byte-swapped during the reset. |
 | MFD debugfs `mem` | mode 0666; failed copies returned as counts; whole write buffer duplicated | mode 0600, `-EFAULT`, 4-byte copy (0085) | |
 | SGPIO cell `of_reg` | 0x40d4 | 0x40e0 (0086) | The SIO registers start at 0x40e0. |
+| MIIM command sequencing | clause 45 data command written straight after the address command; `MII_CFG` start-of-frame rewritten on every access, without `mii_status_offset` | each command waits for the one-entry slot; start-of-frame kept in software and written only on a clause change, when idle, at the right offset (0088) | The slot holds one command, and the field forms the ST bits of each frame. |
+| MIIM status waits | a failed status read could pass for ready | the error ends the wait (0089) | Also upstream. |
 | Cable test | LAN9645x tests pair A right after disabling autoneg; negative fault distances wrap | waits 100 ms first, on LAN9645x and LAN8814 (0070, 0072); distance clamped at 0 m (0071) | Pair A always read OK on the LAN9645x; distances of 42949672 m. |
 | lan966x, sparx5 | the BSP's own drivers, converted to the new VCAP API | upstream drivers with only the VCAP API change (0069) | Not used on the PoE8; kept as close to stock as possible, but buildable. |
 
@@ -560,7 +578,8 @@ only 0001–0055 (tag `poe8-6.18.67-v2` is at 0053; 0054/0055 only move
 this README). Tag `poe8-6.18.67-v3` is at 0074, before the shared QSGMII
 link fixes, tag `poe8-6.18.67-v4` at 0077, before the OIC interrupt
 fixes, tag `poe8-6.18.67-v5` at 0080, before the shutdown teardown, and
-tag `poe8-6.18.67-v6` at 0082, before the MFD SPI fixes. For the original 6.18.65 series,
+tag `poe8-6.18.67-v6` at 0082, before the MFD SPI fixes, and tag
+`poe8-6.18.67-v7` at 0087, before the MDIO controller fixes. For the original 6.18.65 series,
 use `16ae2649dcfa` and `../patches-6.18.65/`.
 
 ## 9. Verification performed
@@ -980,6 +999,55 @@ Verified on hardware with kernel `6.18.67-ipifonypoe-v8-9` (0056–0086):
   no drops; at a normal rate it answered all.
 * Not exercised: a latched `IF_STAT`, a slow reset, and clocks above
   59.25 MHz, none of which can be set up safely on the board.
+
+**MDIO controller fixes (0088/0089), 2026-12-16.** A fifth external
+review reported three bugs in `mdio-mscc-miim.c`. All three hold,
+checked against the driver and the LAN9645xF register reference, whose
+`MII_STATUS.MIIM_STAT_OPR_PEND` description reads "The MIIM controller
+has a CMD fifo of depth one. When this field is 0, then it is safe to
+write another MIIM command":
+* The clause 45 address and data commands were queued back to back.
+  At the PoE8's MDC prescaler (50, the reset value) and SPI speed the
+  window is narrow but real.
+* The start-of-frame field could change while a frame was on the wire.
+  It changed value only on a switch between clause 22 and 45. The
+  missing `mii_status_offset` is harmless on the LAN9645x (offset 0)
+  but on Seville (VSC9953) made every clause 22 access modify another
+  GCB register; that regression came with the BSP's clause 45 patch.
+* A failed status read passed for ready, depending on the error code.
+  This, and the missing `else` in the poll macro, are upstream bugs.
+
+None can occur on the PoE8 in normal use. All its PHYs are clause 22
+devices: MMD registers are reached through registers 13 and 14, and the
+DT-registered buses skip the clause 45 scan. An ftrace of the four
+MIIM entry points on 2026-12-15 (kernel v8-9) counted 310 clause 22
+reads, 190 writes and no clause 45 accesses over EEE and link queries
+on all ports, hwmon reads, autoneg restarts and port bounces, and 640
+reads, 1,998 writes and none over an overlay reload. The poe8 daemon
+does no MDIO access of its own (I2C, mailbox and GPIO ioctls only); it
+reads the LAN8814 temperature through hwmon. Clause 45 frames could be
+sent only by root, with `SIOCGMIIREG` and a clause 45 PHY ID.
+
+Neither the LAN8814 nor the CuPHYs answer clause 45 frames: every
+clause 45 read returns -EIO (the controller's error status), on v8-9 as
+on v8-10. The LAN8814 datasheet warns that it "may respond to Clause 45
+accesses and so must not be mixed with Clause 45 devices on the same
+MDIO bus"; it did not respond here. So the data phase could not be
+verified on this board. Verified with kernel `6.18.67-ipifonypoe-v8-10`
+(0001–0090), with the same tests run first on v8-9 for comparison:
+* PHY IDs through `SIOCGMIIREG` read correctly (0x0022/0x1664 LAN8814,
+  0x0022/0x16d0 CuPHY). 400 clause 45 reads, each between two clause 22
+  ID reads, on `lan5` (LAN8814) and on `lan2` (CuPHY): no clause 22 read
+  wrong, so the switch back from clause 45 works. All links and PHY
+  settings stayed unchanged.
+* A clause 22 read through `SIOCGMIIREG` took 127.7 µs, against
+  139.6 µs on v8-9, as `MII_CFG` is no longer read on each access.
+* 20 overlay removals and reloads (`reload4.sh`): all passed, with no
+  kernel messages.
+* 5 reboots: no warnings or oops; the shutdown took 3.6–3.8 s (once
+  8.1 s).
+* 5,000 flood pings of 1,000 bytes to the phones on `lan4` and `lan7`:
+  none lost.
 
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). Within the 2026.12
