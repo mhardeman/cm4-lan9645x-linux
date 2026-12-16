@@ -2,6 +2,7 @@
 /* Copyright (C) 2025 Microchip Technology Inc.
  */
 
+#include <linux/bitfield.h>
 #include <linux/math.h>
 #include <linux/debugfs.h>
 #include <linux/err.h>
@@ -50,6 +51,8 @@
 
 #define DEVCPU_GCB_IF_CTRL (0x0007 << 2)
 #define DEVCPU_GCB_IF_CFGSTAT (0x0008 << 2)
+#define IF_CFGSTAT_IF_STAT BIT(16)
+#define IF_CFGSTAT_IF_CFG GENMASK(3, 0)
 
 #define DEVCPU_GCB_BUILDID (0x0006 << 2)
 
@@ -369,14 +372,16 @@ static int lan9645x_spi_chip_reset(struct device *dev)
 	 * Big-Endian and MSB-first.
 	 *
 	 * But with correct padding bytes, we should be able to detect != 0 for
-	 * the reset bit.
+	 * the reset bit. Test the whole value: while the interface is back in
+	 * Big-Endian order, SOFT_SWC_RST reads as BIT(25) on a little-endian
+	 * host.
 	 *
 	 * Callers are expected to reconfigure the SPI controller afterwards.
 	 */
 	ddata->spi_padding_bytes = LAN9645X_SPI_DEFAULT_PADDING_BYTES;
 
 	return regmap_read_poll_timeout(ddata->gcb, DEVCPU_GCB_SOFT_RST, val,
-					!(val & SOFT_SWC_RST),
+					!val,
 					LAN9645X_GCB_RST_SLEEP_US,
 					LAN9645X_GCB_RST_TIMEOUT_US);
 }
@@ -417,8 +422,14 @@ static int lan9645x_spi_initialize(struct device *dev)
 	if (err)
 		return err;
 
+	/* IF_STAT is sticky (write 1 to clear) and records a read that came
+	 * before its data was ready. Clear it here so that one left over from
+	 * an earlier session cannot fail the check below; that check runs
+	 * before the chip reset, which would otherwise never be reached.
+	 */
 	err = regmap_write(ddata->gcb, DEVCPU_GCB_IF_CFGSTAT,
-			   ddata->spi_padding_bytes);
+			   IF_CFGSTAT_IF_STAT |
+			   FIELD_PREP(IF_CFGSTAT_IF_CFG, padding));
 	if (err)
 		return err;
 
@@ -428,12 +439,16 @@ static int lan9645x_spi_initialize(struct device *dev)
 	if (err)
 		return err;
 
-	if (ddata->spi_padding_bytes != val) {
+	if (FIELD_GET(IF_CFGSTAT_IF_CFG, val) != padding) {
 		dev_err(dev,
-			"Unpexected padding bytes value read: %u expected=%d\n",
-			val, ddata->spi_padding_bytes);
+			"Unexpected padding bytes value read: %#x expected=%u\n",
+			val, padding);
 		return -ENODEV;
 	}
+
+	if (val & IF_CFGSTAT_IF_STAT)
+		dev_warn(dev, "SPI reads are faster than the chip: IF_CFGSTAT=%#x\n",
+			 val);
 
 	dev_info(dev, "SPI frequency: %u, padding bytes required: %d",
 		 spi->max_speed_hz,
