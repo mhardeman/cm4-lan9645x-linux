@@ -41,6 +41,7 @@
 #define		MSCC_MIIM_CFG_SOF_MASK		GENMASK(10, 9)
 #define		MSCC_MIIM_CFG_SOF_C22		BIT(9)
 #define		MSCC_MIIM_CFG_SOF_C45		0
+#define		MSCC_MIIM_CFG_SOF_UNKNOWN	U32_MAX
 
 #define MSCC_PHY_REG_PHY_CFG	0x0
 #define		PHY_CFG_PHY_ENA		(BIT(0) | BIT(1) | BIT(2) | BIT(3))
@@ -65,6 +66,7 @@ struct mscc_miim_dev {
 	const struct mscc_miim_info *info;
 	struct clk *clk;
 	u32 bus_freq;
+	u32 sof;
 };
 
 /* When high resolution timers aren't built-in: we can't use usleep_range() as
@@ -93,13 +95,18 @@ static int mscc_miim_status(struct mii_bus *bus)
 	return val;
 }
 
+/* Wait until the controller is idle: no frame on the wire and none waiting
+ * in the command slot. Testing BUSY alone could end between the two phases
+ * of a clause 45 access.
+ */
 static int mscc_miim_wait_ready(struct mii_bus *bus)
 {
 	u32 val;
 
 	return mscc_readx_poll_timeout(mscc_miim_status, bus, val,
-				       !(val & MSCC_MIIM_STATUS_STAT_BUSY), 50,
-				       10000);
+				       !(val & (MSCC_MIIM_STATUS_STAT_BUSY |
+						MSCC_MIIM_STATUS_STAT_PENDING)),
+				       50, 10000);
 }
 
 static int mscc_miim_wait_pending(struct mii_bus *bus)
@@ -111,23 +118,51 @@ static int mscc_miim_wait_pending(struct mii_bus *bus)
 				       50, 10000);
 }
 
+/* Select the start-of-frame field, clause 22 or 45, for the next commands.
+ * The field forms the ST bits of every frame and may be sampled while one is
+ * on the wire, so change it only when the controller is idle. The MDIO core
+ * serialises all accesses to a bus, so the value last written is known and
+ * the register is only touched when the clause changes.
+ */
+static int mscc_miim_set_sof(struct mii_bus *bus, u32 sof)
+{
+	struct mscc_miim_dev *miim = bus->priv;
+	int ret;
+
+	if (miim->sof == sof)
+		return 0;
+
+	ret = mscc_miim_wait_ready(bus);
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(miim->regs,
+				 MSCC_MIIM_REG_CFG + miim->mii_status_offset,
+				 MSCC_MIIM_CFG_SOF_MASK, sof);
+	if (ret < 0) {
+		miim->sof = MSCC_MIIM_CFG_SOF_UNKNOWN;
+		WARN_ONCE(1, "mscc miim SOF update error %d\n", ret);
+		return ret;
+	}
+
+	miim->sof = sof;
+
+	return 0;
+}
+
 static int mscc_miim_read(struct mii_bus *bus, int mii_id, int regnum)
 {
 	struct mscc_miim_dev *miim = bus->priv;
 	u32 val;
 	int ret;
 
-	ret = mscc_miim_wait_pending(bus);
+	ret = mscc_miim_set_sof(bus, MSCC_MIIM_CFG_SOF_C22);
 	if (ret)
 		goto out;
 
-	ret = regmap_update_bits(miim->regs, MSCC_MIIM_REG_CFG,
-				 MSCC_MIIM_CFG_SOF_MASK,
-				 MSCC_MIIM_CFG_SOF_C22);
-	if (ret < 0) {
-		WARN_ONCE(1, "mscc miim clause 22 SOF update error %d\n", ret);
+	ret = mscc_miim_wait_pending(bus);
+	if (ret)
 		goto out;
-	}
 
 	ret = regmap_write(miim->regs,
 			   MSCC_MIIM_REG_CMD + miim->mii_status_offset,
@@ -168,17 +203,13 @@ static int mscc_miim_write(struct mii_bus *bus, int mii_id,
 	struct mscc_miim_dev *miim = bus->priv;
 	int ret;
 
-	ret = mscc_miim_wait_pending(bus);
-	if (ret < 0)
+	ret = mscc_miim_set_sof(bus, MSCC_MIIM_CFG_SOF_C22);
+	if (ret)
 		goto out;
 
-	ret = regmap_update_bits(miim->regs, MSCC_MIIM_REG_CFG,
-				 MSCC_MIIM_CFG_SOF_MASK,
-				 MSCC_MIIM_CFG_SOF_C22);
-	if (ret < 0) {
-		WARN_ONCE(1, "mscc miim clause 22 SOF update error %d\n", ret);
+	ret = mscc_miim_wait_pending(bus);
+	if (ret)
 		goto out;
-	}
 
 	ret = regmap_write(miim->regs,
 			   MSCC_MIIM_REG_CMD + miim->mii_status_offset,
@@ -200,18 +231,13 @@ static int mscc_miim_read_c45(struct mii_bus *bus, int addr, int devnum, int reg
 	u32 val;
 	int ret;
 
-	ret = mscc_miim_wait_pending(bus);
+	ret = mscc_miim_set_sof(bus, MSCC_MIIM_CFG_SOF_C45);
 	if (ret)
 		goto out;
 
-	/* Change to clause 45 SOF */
-	ret = regmap_update_bits(miim->regs, MSCC_MIIM_REG_CFG,
-				 MSCC_MIIM_CFG_SOF_MASK,
-				 MSCC_MIIM_CFG_SOF_C45);
-	if (ret < 0) {
-		WARN_ONCE(1, "mscc mmd clause 45 SOF update error %d\n", ret);
+	ret = mscc_miim_wait_pending(bus);
+	if (ret)
 		goto out;
-	}
 
 	/* Write address 'devnum' command */
 	ret = regmap_write(miim->regs,
@@ -225,6 +251,13 @@ static int mscc_miim_read_c45(struct mii_bus *bus, int addr, int devnum, int reg
 		WARN_ONCE(1, "mscc mmd write cmd reg error %d\n", ret);
 		goto out;
 	}
+
+	/* The command slot holds one command: wait for the address command
+	 * to leave it before queueing the data phase.
+	 */
+	ret = mscc_miim_wait_pending(bus);
+	if (ret)
+		goto out;
 
 	/* Write register 'devnum' to read command */
 	ret = regmap_write(miim->regs,
@@ -265,18 +298,13 @@ static int mscc_miim_write_c45(struct mii_bus *bus, int addr, int devnum,
 	struct mscc_miim_dev *miim = bus->priv;
 	int ret;
 
-	ret = mscc_miim_wait_pending(bus);
+	ret = mscc_miim_set_sof(bus, MSCC_MIIM_CFG_SOF_C45);
 	if (ret)
 		goto out;
 
-	/* Change to clause 45 SOF */
-	ret = regmap_update_bits(miim->regs, MSCC_MIIM_REG_CFG,
-				 MSCC_MIIM_CFG_SOF_MASK,
-				 MSCC_MIIM_CFG_SOF_C45);
-	if (ret < 0) {
-		WARN_ONCE(1, "mscc mmd clause 45 SOF update error %d\n", ret);
+	ret = mscc_miim_wait_pending(bus);
+	if (ret)
 		goto out;
-	}
 
 	/* Write address 'devnum' command */
 	ret = regmap_write(miim->regs,
@@ -290,6 +318,13 @@ static int mscc_miim_write_c45(struct mii_bus *bus, int addr, int devnum,
 		WARN_ONCE(1, "mscc mmd write cmd reg error %d\n", ret);
 		goto out;
 	}
+
+	/* The command slot holds one command: wait for the address command
+	 * to leave it before queueing the data phase.
+	 */
+	ret = mscc_miim_wait_pending(bus);
+	if (ret)
+		goto out;
 
 	/* Write register 'devnum' to read command */
 	ret = regmap_write(miim->regs,
@@ -386,6 +421,7 @@ int mscc_miim_setup(struct device *dev, struct mii_bus **pbus, const char *name,
 
 	miim->regs = mii_regmap;
 	miim->mii_status_offset = status_offset;
+	miim->sof = MSCC_MIIM_CFG_SOF_UNKNOWN;
 	miim->ignore_read_errors = ignore_read_errors;
 
 	*pbus = bus;
