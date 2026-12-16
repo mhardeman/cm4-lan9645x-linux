@@ -12,6 +12,8 @@
 #include <linux/spi/spi.h>
 #include <linux/regmap.h>
 #include <linux/types.h>
+#include <linux/uaccess.h>
+#include <linux/unaligned.h>
 #include <linux/units.h>
 #include <linux/mfd/core.h>
 
@@ -461,25 +463,20 @@ static ssize_t lan9645x_debugfs_write(struct file *filp, const char __user *buf,
 				      size_t count, loff_t *pos)
 {
 	struct lan9645x_ddata *ddata = filp->private_data;
+	u8 tmp[REG_VALUE_SIZE];
 	u32 reg = *pos;
-	u8 *buf_dup;
 	u32 val;
 	int err;
 
 	if (count < REG_VALUE_SIZE)
 		return -EINVAL;
 
-	buf_dup = memdup_user(buf, count);
-	if (IS_ERR(buf_dup))
-		return PTR_ERR(buf_dup);
+	/* Only the first 4 bytes are used. */
+	if (copy_from_user(tmp, buf, sizeof(tmp)))
+		return -EFAULT;
 
 	/* NOTE: assume LE encoding */
-	val = (u32)buf_dup[0] << 0 |
-	      (u32)buf_dup[1] << 8 |
-	      (u32)buf_dup[2] << 16 |
-	      (u32)buf_dup[3] << 24;
-
-	kfree(buf_dup);
+	val = get_unaligned_le32(tmp);
 
 	err = regmap_write(ddata->regs, reg, val);
 	if (err)
@@ -510,9 +507,8 @@ static ssize_t lan9645x_debugfs_read(struct file *filp, char __user *buf,
 	tmp[1] = val >> 8;
 	tmp[0] = val >> 0;
 
-	err = copy_to_user(buf, tmp, sizeof(tmp));
-	if (err)
-		return err;
+	if (copy_to_user(buf, tmp, sizeof(tmp)))
+		return -EFAULT;
 
 	return sizeof(tmp);
 }
@@ -586,7 +582,7 @@ static int lan9645x_spi_probe(struct spi_device *spi)
 				       ddata->debugfs_root);
 	if (err)
 		return err;
-	debugfs_create_file("mem", 0666, ddata->debugfs_root, ddata, &fops);
+	debugfs_create_file("mem", 0600, ddata->debugfs_root, ddata, &fops);
 #endif
 	/* The chip must be set up for SPI before it gets initialized and reset.
 	 * This must be done before calling init, and after a chip reset is
