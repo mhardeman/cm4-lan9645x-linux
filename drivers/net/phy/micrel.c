@@ -5346,27 +5346,36 @@ static void lan8814_phy_force_work(struct work_struct *phy_force_work)
 	struct phy_device *phydev = priv->phydev;
 	int val;
 
+	/* Not mutex_lock(): lan8814_config_aneg() and lan8814_suspend() hold
+	 * phydev->lock while they cancel this work and wait for it. Try again
+	 * in a second instead.
+	 */
+	if (!mutex_trylock(&phydev->lock))
+		goto out;
+
 	/* This workaround is only for the speed 100, there is no issue with
 	 * speed 10
 	 */
-	if (phydev->speed != 100)
+	if (phydev->speed != 100) {
+		mutex_unlock(&phydev->lock);
 		return;
+	}
+
+	/* Only while phylib runs the PHY without a link: not during a cable
+	 * test, nor while the PHY is down, halted or in error.
+	 */
+	if (phydev->state != PHY_NOLINK)
+		goto unlock;
 
 	/* Wait until the auto cross over is completed */
 	val = phy_read(phydev, LAN8814_AX_AN_STATUS);
-	if (val < 0)
-		return;
-
-	if (!(val & LAN8814_AX_AN_STATUS_LINK_DET))
-		goto out;
+	if (val < 0 || !(val & LAN8814_AX_AN_STATUS_LINK_DET))
+		goto unlock;
 
 	/* If there is link, then there is nothing else to do */
 	val = phy_read(phydev, MII_BMSR);
-	if (val < 0)
-		return;
-
-	if (val & BMSR_LSTATUS)
-		goto out;
+	if (val < 0 || (val & BMSR_LSTATUS))
+		goto unlock;
 
 	/* If after 5 tries, there is still no link, then do a SW reset to the
 	 * PHY. This will reset just the PHY except all registers, meaning that
@@ -5376,7 +5385,7 @@ static void lan8814_phy_force_work(struct work_struct *phy_force_work)
 	if (priv->check_link == 5) {
 		val = phy_read(phydev, LAN8814_CONTROL_REGISTER);
 		if (val < 0)
-			return;
+			goto unlock;
 
 		val |= LAN8814_CONTROL_REGISTER_SOFT_RESET;
 		phy_write(phydev, LAN8814_CONTROL_REGISTER, val);
@@ -5384,6 +5393,8 @@ static void lan8814_phy_force_work(struct work_struct *phy_force_work)
 		priv->check_link = 0;
 	}
 
+unlock:
+	mutex_unlock(&phydev->lock);
 	/* Reschedule the work in 1 second */
 out:
 	schedule_delayed_work(&priv->phy_force_work, msecs_to_jiffies(1000));
@@ -5399,39 +5410,54 @@ static void lan8814_phy_aneg_work(struct work_struct *phy_aneg_work)
 	struct kszphy_priv *priv =
 		container_of(phy_aneg_work, struct kszphy_priv, phy_aneg_work.work);
 	struct phy_device *phydev = priv->phydev;
+	int val;
 
-	/* If there is a link, then just stop there is nothing else to check */
-	if (phydev->link)
+	/* Not mutex_lock(), see lan8814_phy_force_work() */
+	if (!mutex_trylock(&phydev->lock))
 		goto out;
+
+	/* Only while phylib runs the PHY without a link. In particular not
+	 * during a cable test: the test disables autoneg, and
+	 * genphy_config_aneg() below would enable it again.
+	 */
+	if (phydev->state != PHY_NOLINK)
+		goto unlock;
 
 	/* If the autoneg is completed then there is nothing to do */
-	if (phy_read(phydev, MII_BMSR) & BMSR_ANEGCOMPLETE)
-		goto out;
+	val = phy_read(phydev, MII_BMSR);
+	if (val < 0 || (val & BMSR_ANEGCOMPLETE))
+		goto unlock;
 
 	/* If autonegotation was restarted already then there is nothing else
 	 * that can be done
 	 */
 	if (priv->restarted_aneg)
-		goto out;
+		goto unlock;
 
 	/* If there is no signal from the partner then reschedule this work
 	 * because we don't know yet if the autonegotation failed or not
 	 */
-	if (!(phy_read(phydev, LAN8814_AX_AN_STATUS) &
-	      LAN8814_AX_AN_STATUS_SIG_DET))
-		goto out;
+	val = phy_read(phydev, LAN8814_AX_AN_STATUS);
+	if (val < 0 || !(val & LAN8814_AX_AN_STATUS_SIG_DET))
+		goto unlock;
 
 	/* Lets give it some time to retry to check the link and only after it
 	 * fails multiple times then try to restart autoneg
 	 */
 	if (priv->check_link < LAN8814_CHECK_LINK_MAX) {
 		priv->check_link++;
-		goto out;
+		goto unlock;
 	}
 
+	/* This restarts autoneg only if the advertisement in the PHY differs
+	 * from phydev's, or autoneg is disabled or the PHY isolated; otherwise
+	 * it writes nothing. Kept as in the Microchip BSP.
+	 */
 	genphy_config_aneg(phydev);
 	priv->restarted_aneg = true;
 
+unlock:
+	mutex_unlock(&phydev->lock);
 	/* Reschedule the work in 1 second */
 out:
 	schedule_delayed_work(&priv->phy_aneg_work, msecs_to_jiffies(1000));
