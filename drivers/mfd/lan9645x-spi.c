@@ -62,8 +62,6 @@
 
 #define REG_ADDR_SIZE 3
 #define REG_VALUE_SIZE 4
-#define MAX_BUF_SIZE \
-	(REG_ADDR_SIZE + LAN9645X_SPI_MAX_PADDING_BYTES + REG_VALUE_SIZE)
 
 /* The static latency is approximately 1 us, however there are some
  * targets which utilize an internal calendar and they can introduce over
@@ -253,36 +251,33 @@ static const struct regmap_config lan9645x_spi_regmap_config = {
 	.val_format_endian = REGMAP_ENDIAN_NATIVE,
 };
 
+/* A read is the 3 address bytes, then the padding bytes while the chip
+ * fetches the value, then the 4 value bytes, all under one chip select.
+ * spi_write_then_read() sends the address from a DMA-safe buffer, clocks
+ * zeros out while it reads, and copies the result back, so the buffers
+ * here may live on the stack.
+ */
 static int lan9645x_spi_regmap_bus_read(void *context, const void *reg,
 					size_t reg_size, void *val,
 					size_t val_size)
 {
-	struct spi_transfer t = { 0 };
 	struct device *dev = context;
-	struct lan9645x_ddata *ddata;
-	const u8 *regu8 = reg;
-	u8 buf[MAX_BUF_SIZE];
-	u8 *valu8 = val;
+	struct lan9645x_ddata *ddata = dev_get_drvdata(dev);
+	u8 rx[LAN9645X_SPI_MAX_PADDING_BYTES + REG_VALUE_SIZE];
+	int pad = ddata->spi_padding_bytes;
 	int err;
 
-	ddata = dev_get_drvdata(dev);
+	if (WARN_ON_ONCE(reg_size != REG_ADDR_SIZE ||
+			 val_size != REG_VALUE_SIZE ||
+			 pad > LAN9645X_SPI_MAX_PADDING_BYTES))
+		return -EINVAL;
 
-	buf[0] = regu8[0];
-	buf[1] = regu8[1];
-	buf[2] = regu8[2];
-
-	t.tx_buf = buf;
-	t.rx_buf = buf;
-	t.len = reg_size + ddata->spi_padding_bytes + val_size;
-
-	err = spi_sync_transfer(to_spi_device(dev), &t, 1);
+	err = spi_write_then_read(to_spi_device(dev), reg, reg_size,
+				  rx, pad + val_size);
 	if (err)
 		return err;
 
-	valu8[0] = buf[reg_size + ddata->spi_padding_bytes + 0];
-	valu8[1] = buf[reg_size + ddata->spi_padding_bytes + 1];
-	valu8[2] = buf[reg_size + ddata->spi_padding_bytes + 2];
-	valu8[3] = buf[reg_size + ddata->spi_padding_bytes + 3];
+	memcpy(val, rx + pad, val_size);
 
 	return 0;
 }
@@ -404,10 +399,18 @@ static int lan9645x_spi_initialize(struct device *dev)
 {
 	struct lan9645x_ddata *ddata = dev_get_drvdata(dev);
 	struct spi_device *spi = to_spi_device(dev);
-	u32 val;
+	u32 padding, val;
 	int err;
 
-	ddata->spi_padding_bytes = lan9645x_spi_padding_bytes(spi);
+	padding = lan9645x_spi_padding_bytes(spi);
+	if (padding > LAN9645X_SPI_MAX_PADDING_BYTES) {
+		dev_err(dev,
+			"SPI frequency %u Hz needs %u padding bytes, the chip allows %d\n",
+			spi->max_speed_hz, padding,
+			LAN9645X_SPI_MAX_PADDING_BYTES);
+		return -EINVAL;
+	}
+	ddata->spi_padding_bytes = padding;
 
 	err = regmap_write(ddata->gcb, DEVCPU_GCB_IF_CTRL,
 			   LAN9645X_SPI_BYTE_ORDER);
