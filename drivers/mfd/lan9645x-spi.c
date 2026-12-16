@@ -187,7 +187,7 @@ static const struct mfd_cell lan9645x_devs[] = {
 	{
 		.name = "lan9645x-sgpio",
 		.of_compatible = "microchip,lan9645x-sgpio",
-		.of_reg = 0x40d4,
+		.of_reg = 0x40e0,
 		.use_of_reg = true,
 		.num_resources = ARRAY_SIZE(lan9645x_sgpio_resources),
 		.resources = lan9645x_sgpio_resources,
