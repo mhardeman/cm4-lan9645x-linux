@@ -14,9 +14,9 @@ still in the plain-text `README` and in `Documentation/`.
 | CPU conduit | BCM GENET (CM4 on-module PHY) → LAN9645x port |
 | Base | `rpi-6.18.y` @ `5958a3136819` (Linux 6.18.67). Originally developed on `16ae2649dcfa` (Linux 6.18.65) |
 | Feature source | Microchip UNG BSP `bsp-6.18-2026.12` (Linux 6.18.51). Originally ported from `bsp-6.18-2026.09` (Linux 6.18.36) + 2 local pre-patches, both of which are in 2026.12 |
-| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v9` (tag driver fixes), `poe8-6.18.67-v8` (MDIO controller fixes), `poe8-6.18.67-v7` (MFD SPI fixes), `poe8-6.18.67-v6` (shutdown teardown), `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
+| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v10` (LAN8814 fixes), `poe8-6.18.67-v9` (tag driver fixes), `poe8-6.18.67-v8` (MDIO controller fixes), `poe8-6.18.67-v7` (MFD SPI fixes), `poe8-6.18.67-v6` (shutdown teardown), `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
 | Kernel release | `6.18.67-ipifonypoe-v8` |
-| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes, OIC interrupt fixes, shutdown teardown and MFD SPI fixes on 2026-12-15; MDIO controller and tag driver fixes on 2026-12-16 |
+| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes, OIC interrupt fixes, shutdown teardown and MFD SPI fixes on 2026-12-15; MDIO controller and tag driver fixes on 2026-12-16; LAN8814 interrupt and work fixes on 2026-12-16 |
 
 Contents:
 
@@ -59,6 +59,9 @@ multi-function driver ([MFD SPI fixes](#mfd-spi-fixes); tag
 ([MDIO controller fixes](#mdio-controller-fixes); tag
 `poe8-6.18.67-v8`). Patches 0091–0093 harden the DSA tag driver
 ([tag driver fixes](#tag-driver-fixes); tag `poe8-6.18.67-v9`).
+Patches 0094–0096 fix the LAN8814 interrupt handler and the LAN8814
+workaround works ([LAN8814 fixes](#lan8814-fixes); tag
+`poe8-6.18.67-v10`).
 
 ### Pre-existing local change
 
@@ -239,6 +242,21 @@ review they came from.
 | 0092 | net: dsa: tag_lan9645x: check the receive headers are present | One `pskb_may_pull()` before the up to 66 bytes of prefix, IFH, tag gap and Ethernet header are read and pulled, with the checksum pointer taken after it; and a length check before the PRP trailer trim. |
 | 0093 | README.md: record the tag driver fixes | This documentation. |
 
+### LAN8814 fixes
+
+The LAN8814 interrupt handler is upstream code, unchanged in BSP
+2026.12. On the PoE8 it runs on every LAN8814 interrupt, for lan5–lan8,
+all four on CM4 GPIO25. The autoneg and forced-speed works are BSP
+errata workarounds; the autoneg work runs once a second on lan5–lan8,
+the forced-speed work only on a port forced to 100 Mbps. Section 9 has
+the reviews these came from.
+
+| # | Patch | Notes |
+|---|---|---|
+| 0094 | net: phy: micrel: lan8814: stop the interrupt loops on a read error | The handler read `PTP_TSU_INT_STS` until it was zero, and a failed MDIO read (negative) never is; the timestamp FIFO loops kept their count read in a `u32`, where an error reads as 15. A read error now ends each loop: in the handler with `phy_error()`, as for its first status read. A failed `PTP_GPIO_CAP_STS` read is no longer taken as a capture. Also the identical LAN8842 handler. |
+| 0095 | net: phy: micrel: lan8814: lock the autoneg and forced-speed works | Both works ran without `phydev->lock`: the autoneg work called `genphy_config_aneg()` unlocked, and during a cable test, which disables autoneg, could enable it again mid-measurement. They now take the lock with `mutex_trylock()` (a blocking lock would deadlock against `cancel_delayed_work_sync()` under the lock), act only in `PHY_NOLINK`, and check every read; the forced-speed work no longer stops for good after a read error. |
+| 0096 | README.md: record the LAN8814 fixes | This documentation. |
+
 ### Microchip pre-patches (already in the BSP tree used as the source)
 
 Both are part of BSP 2026.12 itself.
@@ -356,6 +374,8 @@ AT91 and EVB DTs.
 | MIIM status waits | a failed status read could pass for ready | the error ends the wait (0089) | Also upstream. |
 | Tagger VLAN push on transmit | `__vlan_hwaccel_push_inside()`, which frees on failure | `__vlan_insert_tag()` (0091) | DSA frees the skb when `.xmit` returns NULL. |
 | Tagger header checks | none before `vlan_remove_tag()` or the receive pulls | `pskb_may_pull()` for the VLAN header and for the 66 bytes pulled on receive (0091, 0092) | Malformed frames read stale memory, or `skb_pull()`'s NULL. |
+| LAN8814/LAN8842 interrupt loops | a failed MDIO read never ends them | the error ends them; `phy_error()` in the handler (0094) | Also upstream. |
+| LAN8814 autoneg and forced-speed works | unlocked; run in any PHY state, including a cable test; reads unchecked or ending the work | `mutex_trylock()` of `phydev->lock`, only in `PHY_NOLINK`, reads checked (0095) | The autoneg "kick" (`genphy_config_aneg()`) is kept, though it normally writes nothing. |
 | Cable test | LAN9645x tests pair A right after disabling autoneg; negative fault distances wrap | waits 100 ms first, on LAN9645x and LAN8814 (0070, 0072); distance clamped at 0 m (0071) | Pair A always read OK on the LAN9645x; distances of 42949672 m. |
 | lan966x, sparx5 | the BSP's own drivers, converted to the new VCAP API | upstream drivers with only the VCAP API change (0069) | Not used on the PoE8; kept as close to stock as possible, but buildable. |
 
@@ -597,7 +617,9 @@ link fixes, tag `poe8-6.18.67-v4` at 0077, before the OIC interrupt
 fixes, tag `poe8-6.18.67-v5` at 0080, before the shutdown teardown, and
 tag `poe8-6.18.67-v6` at 0082, before the MFD SPI fixes, tag
 `poe8-6.18.67-v7` at 0087, before the MDIO controller fixes, and tag
-`poe8-6.18.67-v8` at 0090, before the tag driver fixes. For the original 6.18.65 series,
+`poe8-6.18.67-v8` at 0090, before the tag driver fixes, tag
+`poe8-6.18.67-v9` at 0093, before the LAN8814 fixes, and tag
+`poe8-6.18.67-v10` at 0096. For the original 6.18.65 series,
 use `16ae2649dcfa` and `../patches-6.18.65/`.
 
 ## 9. Verification performed
@@ -1106,6 +1128,75 @@ all PASS:
 * 10,000-packet flood pings to the lan4 and lan7 phones with `tcpdump`
   on the port: 0 loss, 20,000 packets captured per port, none dropped.
 * No new kernel warnings.
+
+**LAN8814 interrupt fix (0094), 2026-12-16.** A seventh external
+review made two claims about the LAN8814 (and LAN8842) interrupt
+handler:
+* A failed read never ends the `PTP_TSU_INT_STS` loop: true, and the
+  timestamp FIFO loops it calls had the same flaw. An error passed as
+  status (0xfffb for `-EIO`) also flushes both timestamp FIFOs, and the
+  receive loop allocates an entry per pass, so memory grows without
+  limit. phylib holds `phydev->lock` around the handler, and the four
+  LAN8814 PHYs share the level-triggered GPIO25 line, so one stuck
+  handler would stop link interrupts on lan5–lan8, freeze that port's
+  PHY state machine and hang the next overlay removal. It needs an MDIO
+  read error inside the handler, which has not been seen on the PoE8.
+* GPIO capture (PTP external timestamp) events can never be delivered
+  because their check follows the loop: false here. The quoted check
+  is not in this tree. `lan8814_handle_gpio_interrupt()` runs
+  unconditionally after the loop and reads `PTP_GPIO_CAP_STS` itself;
+  `PTP_TSU_INT_STS` has no GPIO bit (AN4284: bits 15:4 reserved). It did
+  take a failed read of `PTP_GPIO_CAP_STS` as a capture (0094).
+
+PTP is not in use on the PoE8. 0094 changes nothing when the reads
+succeed.
+
+**LAN8814 works (0095), 2026-12-16.** An eighth external review said
+the BSP's `lan8814_phy_aneg_work()` and `lan8814_phy_force_work()` run
+unlocked and race phylib, ethtool and the cable test:
+* No `phydev->lock`, and `genphy_config_aneg()` called without it:
+  true; the call also rewrites `phydev->advertising`.
+* Autoneg re-enabled during a cable test: true. The test clears
+  `BMCR_ANENABLE`, and that makes `genphy_config_aneg()` restart
+  autoneg. Starting a test does not reset the work's counter, so this is
+  reachable on a lan5–lan8 port with a live partner.
+* Reading `MII_BMSR` consumes latched link drops: not in the autoneg
+  work, which reads it only when phylib already has the link down (and
+  `genphy_update_link()` then reads it twice anyway); possible in the
+  forced-speed work, which only runs on a forced port.
+* Unchecked reads: in the autoneg work, harmless (an error read as
+  autoneg complete); the forced-speed work checked them, but stopped
+  for good on an error.
+* `check_link` racing `lan8814_read_status()`: that function is not
+  used (the LAN8814 uses `ksz9031_read_status()`); the real races were
+  with `lan8814_config_aneg()` and `lan8814_link_change_notify()`.
+* Its advice to use `mutex_trylock()` is right: `lan8814_config_aneg()`
+  and `lan8814_suspend()` hold the lock while they wait for the work.
+
+Also found: with autoneg enabled and the advertisement unchanged,
+`genphy_config_aneg()` writes nothing, so the work's "kick" restarts
+autoneg only in cases like the cable test above. It is kept as in the
+BSP. The works act only in `PHY_NOLINK` now, so they do nothing while a
+port has link, is down or is under test.
+
+Bench on board 1 (`6.18.67-ipifonypoe-v8-12`, 0094–0096 on top of v9),
+all PASS:
+* ftrace of the autoneg work: 40 runs in 10 s (once a second on each of
+  lan5–lan8) and 60 MDIO reads, two per run on the three ports without
+  link and none on lan7, which has link. No writes.
+* lan5 down: its work stops (20 reads per 5 s instead of 30); it
+  resumes when the port comes back up.
+* lan6 forced to 100 Mb/s: the autoneg work stops and the forced-speed
+  work runs once a second with one read; with autoneg back on, the
+  reverse.
+* Three autoneg restarts on lan7: link back after about 4 s each time,
+  the phone answering pings, two LAN8814 interrupts per restart.
+* 20 overlay reloads (`reload4`): 20/20, the lan7 phone answering
+  within 9 s of each reload, OIC state and interrupt delivery correct in
+  every cycle. The autoneg works were running again afterwards.
+* No new kernel warnings.
+
+The error paths were checked by review only.
 
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). Within the 2026.12
