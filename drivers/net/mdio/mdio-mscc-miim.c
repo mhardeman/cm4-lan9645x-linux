@@ -73,12 +73,10 @@ struct mscc_miim_dev {
  * we would sleep way too long. Use udelay() instead.
  */
 #define mscc_readx_poll_timeout(op, addr, val, cond, delay_us, timeout_us)\
-({									  \
-	if (!IS_ENABLED(CONFIG_HIGH_RES_TIMERS))			  \
-		readx_poll_timeout_atomic(op, addr, val, cond, delay_us,  \
-					  timeout_us);			  \
-	readx_poll_timeout(op, addr, val, cond, delay_us, timeout_us);	  \
-})
+	(IS_ENABLED(CONFIG_HIGH_RES_TIMERS) ?				  \
+	 readx_poll_timeout(op, addr, val, cond, delay_us, timeout_us) :  \
+	 readx_poll_timeout_atomic(op, addr, val, cond, delay_us,	  \
+				   timeout_us))
 
 static int mscc_miim_status(struct mii_bus *bus)
 {
@@ -95,27 +93,35 @@ static int mscc_miim_status(struct mii_bus *bus)
 	return val;
 }
 
+/* Wait for the bits in @mask to clear in MII_STATUS. A failed status read
+ * ends the wait with its error; as an unsigned value it would have had some
+ * of the bits clear, and passed for ready.
+ */
+static int mscc_miim_wait_status(struct mii_bus *bus, u32 mask)
+{
+	int ret, val;
+
+	ret = mscc_readx_poll_timeout(mscc_miim_status, bus, val,
+				      val < 0 || !(val & mask), 50, 10000);
+	if (!ret && val < 0)
+		ret = val;
+
+	return ret;
+}
+
 /* Wait until the controller is idle: no frame on the wire and none waiting
  * in the command slot. Testing BUSY alone could end between the two phases
  * of a clause 45 access.
  */
 static int mscc_miim_wait_ready(struct mii_bus *bus)
 {
-	u32 val;
-
-	return mscc_readx_poll_timeout(mscc_miim_status, bus, val,
-				       !(val & (MSCC_MIIM_STATUS_STAT_BUSY |
-						MSCC_MIIM_STATUS_STAT_PENDING)),
-				       50, 10000);
+	return mscc_miim_wait_status(bus, MSCC_MIIM_STATUS_STAT_BUSY |
+				     MSCC_MIIM_STATUS_STAT_PENDING);
 }
 
 static int mscc_miim_wait_pending(struct mii_bus *bus)
 {
-	u32 val;
-
-	return mscc_readx_poll_timeout(mscc_miim_status, bus, val,
-				       !(val & MSCC_MIIM_STATUS_STAT_PENDING),
-				       50, 10000);
+	return mscc_miim_wait_status(bus, MSCC_MIIM_STATUS_STAT_PENDING);
 }
 
 /* Select the start-of-frame field, clause 22 or 45, for the next commands.
