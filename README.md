@@ -14,9 +14,9 @@ still in the plain-text `README` and in `Documentation/`.
 | CPU conduit | BCM GENET (CM4 on-module PHY) → LAN9645x port |
 | Base | `rpi-6.18.y` @ `5958a3136819` (Linux 6.18.67). Originally developed on `16ae2649dcfa` (Linux 6.18.65) |
 | Feature source | Microchip UNG BSP `bsp-6.18-2026.12` (Linux 6.18.51). Originally ported from `bsp-6.18-2026.09` (Linux 6.18.36) + 2 local pre-patches, both of which are in 2026.12 |
-| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
+| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v6` (shutdown teardown), `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
 | Kernel release | `6.18.67-ipifonypoe-v8` |
-| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes and OIC interrupt fixes on 2026-12-15 |
+| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes, OIC interrupt fixes and shutdown teardown on 2026-12-15 |
 
 Contents:
 
@@ -50,7 +50,9 @@ earlier patches are reverted or partly replaced by the update, as their
 rows note. Patches 0075–0077 stop one LAN8814 port from disturbing the
 other three ([shared QSGMII link fixes](#shared-qsgmii-link-fixes); tag
 `poe8-6.18.67-v4`). Patches 0078–0080 fix the LAN9645x interrupt
-controller ([OIC interrupt fixes](#oic-interrupt-fixes)).
+controller ([OIC interrupt fixes](#oic-interrupt-fixes); tag
+`poe8-6.18.67-v5`). Patches 0081–0082 make system shutdown tear the
+switch down fully ([shutdown teardown](#shutdown-teardown)).
 
 ### Pre-existing local change
 
@@ -138,7 +140,7 @@ the patch named in brackets; 0067–0073 are local fixes.
 | 0065 | net: phy: micrel (0019) | CuPHY statistics, loopback and cable test. LAN8814: LP-variant detection, and a new write of EP28.4 `ANALOG_CONTROL_4` = 0x81e0 on non-LP parts such as the PoE8's. 0035, 0040 and 0051 are kept. |
 | 0066 | net: dsa: microchip: LAN9645x switch driver (0020) | 95 BSP commits: teardown rewrite, PTP and TAS fixes, some 20 tc flower/VCAP fixes, HSR shadow ports removed, frame preemption and FRER moved to `MCHP_QOS_NL`, devlink shared buffers and regions, per-instance resource names, CuPHYs of unused ports held in coma mode. 0033, 0041, 0044, 0050 and the MDB half of 0046 are kept. |
 | 0067 | net: dsa: lan9645x: do not hold the CuPHY of a CPU or DSA port in coma mode | Fixes the BSP's coma-mode change, which held the PoE8's CPU port CuPHY in coma mode and so kept the conduit link down. |
-| 0068 | net: dsa: lan9645x: stop the switch's async work at system shutdown | The shutdown half of 0027 on the new driver: processes the deferred switchdev work and stops the IRQs, works and PTP before devres frees the switch. |
+| 0068 | net: dsa: lan9645x: stop the switch's async work at system shutdown | The shutdown half of 0027 on the new driver: processes the deferred switchdev work and stops the IRQs, works and PTP before devres frees the switch. Replaced by 0081. |
 | 0069 | net: lan966x, sparx5: follow the 2026.12 VCAP library API | Client side of the VCAP API change for the upstream lan966x/sparx5 drivers in this tree, which otherwise no longer compile (they are not in the PoE8 config). |
 | 0070 | net: phy: micrel: lan9645x: wait before the first cable test pair | Fixes the BSP's new CuPHY cable test, which reported pair A OK whatever was connected (section 9). |
 | 0071 | net: phy: micrel: lan8814: clamp a negative cable fault distance | A fault at the connector was reported some 42949672 m away. Upstream bug, also on LAN8814. |
@@ -172,6 +174,20 @@ bugs fixed here come from the BSP. Section 9 has the bench results.
 | 0078 | irqchip: lan9645x-oic: never re-enable a disabled source | The IRQ thread re-enabled every source it had handled, even one disabled meanwhile (by `free_irq()`, `disable_irq()`, or the core's spurious-interrupt detector, which masks a nested IRQ without a bus sync). If that source was still mapped to the host line, which the bus sync left so when it disabled a bank's last source, its next assertion stormed GPIO 21 until the core disabled it, and with it every switch interrupt. Now the thread re-enables only unmasked sources, under the bus lock. The bus sync always writes the destination map, and clears sticky bits only for newly unmasked sources. The host interrupt is requested in probe after the mapping-disposal action, so devm frees it first; 0042's unbalanced `disable_irq()` goes. |
 | 0079 | irqchip: lan9645x-oic: fix the drive mode bit and check the DT values | `EXT_DST_INTR_DRV` has one bit per external output, but the driver wrote `microchip,drv_mode` into it as is, which set output 0's bit whatever `microchip,dst_target` chose. Also rejects a `dst_target` above 5, drops a zeroed extra entry in the source table, and refuses to map a hwirq with no source. On the PoE8 (output 0, always driven) the register value is unchanged. |
 | 0080 | README.md: record the OIC interrupt fixes | This documentation. |
+
+### Shutdown teardown
+
+`spi-bcm2835` uses its remove function as `.shutdown`, so at reboot or
+poweroff it unbinds the LAN9645x and its child devices right after the
+switch's own `.shutdown`. The BSP's `.shutdown` calls only
+`dsa_switch_shutdown()`, so `.teardown` never runs and devres frees the
+switch while parts of it are still live. 0068 stopped the driver's own
+IRQs, works and PHCs first. Section 9 has the bench results.
+
+| # | Patch | Notes |
+|---|---|---|
+| 0081 | net: dsa: lan9645x: tear the switch down fully at system shutdown | `.shutdown` now runs the remove path (`dsa_unregister_switch()`, as at every overlay removal), which DSA allows in place of `dsa_switch_shutdown()`. That stops and disconnects every port's phylink, including the CPU port's, which nothing stopped before: a CuPHY 0 link interrupt late in shutdown could reach freed switch state, or `phy_interrupt()` with a NULL driver. It also frees the PHY interrupts before the OIC unbinds; until now every reboot logged five `remove_proc_entry` warnings for them. 0068's list of works to stop goes. |
+| 0082 | README.md: record the shutdown teardown | This documentation. |
 
 ### Microchip pre-patches (already in the BSP tree used as the source)
 
@@ -281,7 +297,7 @@ AT91 and EVB DTs.
 | LAN8814 LED configuration | only `micrel,led-mode` (EP5.0 bit 6) | `microchip,led-enhanced-modes = <led1 led2>` also selects each LED's Enhanced Mode in EP5.1 (0035) | The board needs link/activity on one pin, which the strap modes do not give. |
 | `microchip,led-drive-mode` | CuPHY index and drive value used unchecked | index ≥ 5 or reserved drive value 2 is rejected with a warning (0033) | A bad index wrote to the wrong register. |
 | CuPHY coma mode | CuPHY held in coma mode for any port that is not a user port, or not in `gmii` mode | only for an unused port, or one not in `gmii` mode (0067) | The PoE8's CPU port runs over CuPHY 0; in coma mode the conduit never links. |
-| System shutdown | `.shutdown` only frees the stats and calls `dsa_switch_shutdown()` | also processes deferred switchdev work and stops the IRQs, works and PTP (0068) | `spi-bcm2835` removes the switch at shutdown without `.teardown`; the works then ran on freed state. |
+| System shutdown | `.shutdown` only frees the stats and calls `dsa_switch_shutdown()` | full teardown, as on unbind: `.shutdown` runs `.remove` (0081; replaces 0068) | `spi-bcm2835` removes the switch at shutdown without `.teardown`; works, the CPU port's phylink and the PHY interrupts then ran on, or pointed at, freed state. |
 | Cable test | LAN9645x tests pair A right after disabling autoneg; negative fault distances wrap | waits 100 ms first, on LAN9645x and LAN8814 (0070, 0072); distance clamped at 0 m (0071) | Pair A always read OK on the LAN9645x; distances of 42949672 m. |
 | lan966x, sparx5 | the BSP's own drivers, converted to the new VCAP API | upstream drivers with only the VCAP API change (0069) | Not used on the PoE8; kept as close to stock as possible, but buildable. |
 
@@ -519,8 +535,8 @@ To reproduce the series on a fresh `rpi-6.18.y` checkout at `5958a3136819`:
 `git am ../patches-6.18.67/00*.patch`. For the BSP 2026.09 version, apply
 only 0001–0055 (tag `poe8-6.18.67-v2` is at 0053; 0054/0055 only move
 this README). Tag `poe8-6.18.67-v3` is at 0074, before the shared QSGMII
-link fixes, and tag `poe8-6.18.67-v4` at 0077, before the OIC interrupt
-fixes. For the original 6.18.65 series,
+link fixes, tag `poe8-6.18.67-v4` at 0077, before the OIC interrupt
+fixes, and tag `poe8-6.18.67-v5` at 0080, before the shutdown teardown. For the original 6.18.65 series,
 use `16ae2649dcfa` and `../patches-6.18.65/`.
 
 ## 9. Verification performed
@@ -838,6 +854,66 @@ Verified on hardware with kernel `6.18.67-ipifonypoe-v8-7` (0056–0079):
   phone on `lan7`: 0 of 15,000 lost; QSGMII sticky bits and link-down
   counters stayed 0.
 
+**Shutdown teardown (0081), 2026-12-15.** A third external review
+reported use-after-free at reboot. Its premise was right, and 0068
+already said so: `spi-bcm2835` unbinds the switch right after its
+`.shutdown`. Of its details:
+* The CPU port's phylink does stay running, but not through a 1 Hz PCS
+  poll timer, as claimed: phylink polls the PCS only for in-band
+  autonegotiation, and port 0 uses `phy-handle`. The real path: closing
+  eth0 powers down the CM4's PHY, CuPHY 0 loses link and interrupts, and
+  if that is handled after the switch is freed, phylink calls
+  `mac_link_down()` through the freed `dsa_switch` (or, after the MIIM bus
+  has unbound, `phy_interrupt()` dereferences a NULL driver). The windows
+  are short.
+* The MRP works it named (`ring_loc_work`, `in_loc_work`) do not exist in
+  this tree; the lan9645x MRP code has no works or timers.
+* The netlink families, debugfs entries, user netdevs and devlink
+  instance do keep pointing at freed memory, but only user space reaches
+  them, and it has exited before `device_shutdown()`.
+
+Messages logged during shutdown were read from pstore: the board's
+`config.txt` now has `dtoverlay=ramoops-pi4,total-size=0x20000,console-size=0x8000`,
+and `systemd-pstore` saves the previous boot's console to
+`/var/lib/systemd/pstore/`. The console log level was raised before each
+test reboot (5 for the first round; 7, with `initcall_debug` and systemd
+logging to the kernel log, for the others).
+
+Before the fix, on kernel `6.18.67-ipifonypoe-v8-7`, 59 reboots: every
+completed shutdown logged five warnings, `remove_proc_entry: removing
+non-empty directory 'irq/47', leaking at least
+'lan9645x-miim1.5.auto-mii:01'` and likewise for IRQs 43–46, as the OIC
+disposed of mappings whose PHY interrupts were never freed. Once,
+printing the first of them stalled a CPU for 54 s (an RCU stall); that
+shutdown still completed. No oops or use-after-free was recorded.
+Shutdown took 6.0–8.1 s from the reboot request to "Restarting system"
+at log level 5, 7.4–11.1 s at level 7.
+
+Verified on hardware with kernel `6.18.67-ipifonypoe-v8-8` (0056–0081):
+* 20 reboots at log level 7: every completed shutdown ran the full
+  switch teardown (ports unregistered, DSA tree torn down) in about
+  0.6 s, with no warnings, oops or stalls. Shutdown took 6.3–8.8 s.
+* 20 overlay removals and reloads (`reload4.sh`, as for 0078): all
+  passed, with interrupt delivery on every cycle and no kernel
+  messages.
+* 25 further reboots, each at 60 s uptime or later (20 cycles) or after
+  waiting up to 4 minutes for cloud-init's final stage (5 cycles): all
+  completed, with no warnings. Shutdown took 5.0–9.3 s.
+* Not tested: poweroff, which leaves the board off. Its kernel path is
+  the same as a reboot's up to the last step.
+* Not a kernel shutdown problem, and unchanged by 0081: 9 of the 104
+  reboots on the two kernels hung, and the hardware watchdog reset the
+  board about 46 s after the request, before `device_shutdown()` began.
+  In the 5 hangs with systemd's log captured, cloud-init's final stage
+  (`cloud-final.service`) was still running; systemd stopped it, then
+  logged nothing more, while the kernel kept logging link changes. The
+  hung-task detector (10 s) reported nothing. In no reboot without
+  cloud-final running did this happen. With cloud-init then disabled
+  (`cloud-init=disabled` on the kernel command line), 20 reboots at the
+  same point after boot had no hang, no warnings and no oops; the
+  shutdown itself took 3.6–4.3 s (about 8 s in 5 of them), as before.
+  See section 10.
+
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). Within the 2026.12
 update, 0059–0065 are known not to build the LAN9645x switch driver:
@@ -900,6 +976,15 @@ as the BSP has them, because the upstream bindings are still changing.
   passed until the overlay was reloaded. Not investigated, and not known
   whether older kernels behave the same. The poe8 daemon always reloads
   the whole overlay instead.
+* **Reboot hang while cloud-init runs:** every reboot requested while
+  cloud-init's final stage (`cloud-final.service`) was still running (5
+  of 5 seen on 2026-12-15) hung in systemd's stop phase, and the hardware
+  watchdog, which systemd feeds, reset the board about 46 s later. The
+  kernel stayed responsive and its shutdown never started. The exact
+  cause was not found. cloud-init also misbehaved otherwise: in 26 boots
+  its config stage never completed. With cloud-init disabled on the
+  kernel command line (`cloud-init=disabled`), 20 reboots had no hang.
+  Disable cloud-init once a board is provisioned.
 * With the stock `bcm2711_defconfig` (`BRIDGE=m`), the LAN9645x driver
   cannot be enabled. This is by design; use the fragment.
 * `pinctrl-microchip-sgpio` holds a raw spinlock in its IRQ-type path. That
