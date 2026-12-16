@@ -14,9 +14,9 @@ still in the plain-text `README` and in `Documentation/`.
 | CPU conduit | BCM GENET (CM4 on-module PHY) → LAN9645x port |
 | Base | `rpi-6.18.y` @ `5958a3136819` (Linux 6.18.67). Originally developed on `16ae2649dcfa` (Linux 6.18.65) |
 | Feature source | Microchip UNG BSP `bsp-6.18-2026.12` (Linux 6.18.51). Originally ported from `bsp-6.18-2026.09` (Linux 6.18.36) + 2 local pre-patches, both of which are in 2026.12 |
-| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v8` (MDIO controller fixes), `poe8-6.18.67-v7` (MFD SPI fixes), `poe8-6.18.67-v6` (shutdown teardown), `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
+| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v9` (tag driver fixes), `poe8-6.18.67-v8` (MDIO controller fixes), `poe8-6.18.67-v7` (MFD SPI fixes), `poe8-6.18.67-v6` (shutdown teardown), `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
 | Kernel release | `6.18.67-ipifonypoe-v8` |
-| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes, OIC interrupt fixes, shutdown teardown and MFD SPI fixes on 2026-12-15; MDIO controller fixes on 2026-12-16 |
+| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes, OIC interrupt fixes, shutdown teardown and MFD SPI fixes on 2026-12-15; MDIO controller and tag driver fixes on 2026-12-16 |
 
 Contents:
 
@@ -57,7 +57,8 @@ switch down fully ([shutdown teardown](#shutdown-teardown); tag
 multi-function driver ([MFD SPI fixes](#mfd-spi-fixes); tag
 `poe8-6.18.67-v7`). Patches 0088–0090 fix the MDIO controller driver
 ([MDIO controller fixes](#mdio-controller-fixes); tag
-`poe8-6.18.67-v8`).
+`poe8-6.18.67-v8`). Patches 0091–0093 harden the DSA tag driver
+([tag driver fixes](#tag-driver-fixes); tag `poe8-6.18.67-v9`).
 
 ### Pre-existing local change
 
@@ -224,6 +225,20 @@ occur on it in normal use. Section 9 has the review they came from.
 | 0089 | net: mdio: mscc-miim: do not take a failed status read as ready | The wait helpers read the status into a `u32`, so an error such as -EIO passed for "ready". Now an error ends the wait and is returned. Also gives `mscc_readx_poll_timeout()` its missing `else`. Both bugs are upstream. |
 | 0090 | README.md: record the MDIO controller fixes | This documentation. |
 
+### Tag driver fixes
+
+The tag driver (`tag_lan9645x`, with its transmit VLAN helper in
+`include/linux/dsa/lan9645x.h`) adds the IFH to frames sent to the
+switch and removes the long prefix and IFH from frames received from
+it. Neither bug fixed here can occur on the PoE8. Section 9 has the
+review they came from.
+
+| # | Patch | Notes |
+|---|---|---|
+| 0091 | net: dsa: tag_lan9645x: fix VLAN tag handling on transmit | An offloaded VLAN tag was pushed into the frame with `__vlan_hwaccel_push_inside()`, which frees the skb on failure, and `dsa_user_xmit()` then freed it again; now `__vlan_insert_tag()`, which does not. A frame with EtherType 0x8100 but shorter than 18 bytes had stale memory taken as its VLAN ID; it is now dropped. The first path needs a conduit with VLAN TX offload, which bcmgenet does not offer; the second a malformed frame from a raw socket. |
+| 0092 | net: dsa: tag_lan9645x: check the receive headers are present | One `pskb_may_pull()` before the up to 66 bytes of prefix, IFH, tag gap and Ethernet header are read and pulled, with the checksum pointer taken after it; and a length check before the PRP trailer trim. |
+| 0093 | README.md: record the tag driver fixes | This documentation. |
+
 ### Microchip pre-patches (already in the BSP tree used as the source)
 
 Both are part of BSP 2026.12 itself.
@@ -339,6 +354,8 @@ AT91 and EVB DTs.
 | SGPIO cell `of_reg` | 0x40d4 | 0x40e0 (0086) | The SIO registers start at 0x40e0. |
 | MIIM command sequencing | clause 45 data command written straight after the address command; `MII_CFG` start-of-frame rewritten on every access, without `mii_status_offset` | each command waits for the one-entry slot; start-of-frame kept in software and written only on a clause change, when idle, at the right offset (0088) | The slot holds one command, and the field forms the ST bits of each frame. |
 | MIIM status waits | a failed status read could pass for ready | the error ends the wait (0089) | Also upstream. |
+| Tagger VLAN push on transmit | `__vlan_hwaccel_push_inside()`, which frees on failure | `__vlan_insert_tag()` (0091) | DSA frees the skb when `.xmit` returns NULL. |
+| Tagger header checks | none before `vlan_remove_tag()` or the receive pulls | `pskb_may_pull()` for the VLAN header and for the 66 bytes pulled on receive (0091, 0092) | Malformed frames read stale memory, or `skb_pull()`'s NULL. |
 | Cable test | LAN9645x tests pair A right after disabling autoneg; negative fault distances wrap | waits 100 ms first, on LAN9645x and LAN8814 (0070, 0072); distance clamped at 0 m (0071) | Pair A always read OK on the LAN9645x; distances of 42949672 m. |
 | lan966x, sparx5 | the BSP's own drivers, converted to the new VCAP API | upstream drivers with only the VCAP API change (0069) | Not used on the PoE8; kept as close to stock as possible, but buildable. |
 
@@ -578,8 +595,9 @@ only 0001–0055 (tag `poe8-6.18.67-v2` is at 0053; 0054/0055 only move
 this README). Tag `poe8-6.18.67-v3` is at 0074, before the shared QSGMII
 link fixes, tag `poe8-6.18.67-v4` at 0077, before the OIC interrupt
 fixes, tag `poe8-6.18.67-v5` at 0080, before the shutdown teardown, and
-tag `poe8-6.18.67-v6` at 0082, before the MFD SPI fixes, and tag
-`poe8-6.18.67-v7` at 0087, before the MDIO controller fixes. For the original 6.18.65 series,
+tag `poe8-6.18.67-v6` at 0082, before the MFD SPI fixes, tag
+`poe8-6.18.67-v7` at 0087, before the MDIO controller fixes, and tag
+`poe8-6.18.67-v8` at 0090, before the tag driver fixes. For the original 6.18.65 series,
 use `16ae2649dcfa` and `../patches-6.18.65/`.
 
 ## 9. Verification performed
@@ -1048,6 +1066,46 @@ verified on this board. Verified with kernel `6.18.67-ipifonypoe-v8-10`
   8.1 s).
 * 5,000 flood pings of 1,000 bytes to the phones on `lan4` and `lan7`:
   none lost.
+
+**Tag driver fixes (0091/0092), 2026-12-16.** A sixth external review
+made four claims about `tag_lan9645x`. Checked against the DSA core,
+bcmgenet, the HSR driver and the LAN9645xF datasheet:
+* A double free when an offloaded VLAN tag cannot be pushed: true
+  (0091). Unreachable on the PoE8: the user ports show
+  `tx-vlan-offload: off [fixed]`, inherited from bcmgenet, so the core
+  puts the tag in the frame before DSA sees it.
+* `vlan_remove_tag()` corrupting cloned skbs: false. `dsa_user_xmit()`
+  un-clones the header with `skb_ensure_writable_head_tail()` before
+  calling the tagger, which the upstream Ocelot tagger relies on too.
+  The path is in use here (`br0` has VLAN filtering on). The review
+  missed the real gap there, a too-short 0x8100 frame (0091).
+* Unchecked header pulls on receive: true as code (0092), unreachable
+  on the PoE8: every frame on the conduit comes from the switch's CPU
+  port with prefix and IFH, and bcmgenet delivers each frame in one
+  linear buffer. The RCT trim cannot underflow either: the switch sets
+  `RCT_AVAIL` only for a valid trailer on a port with
+  `ANA:PORT:RED_CFG.PRP_AWARE_ENA`.
+* Minimum-size PRP frames dropped by `lan9645x_has_rct()`: false. It
+  runs only on transmit, with the IFH in front, and its 66-byte minimum
+  matches the HSR driver, which pads a PRP frame to 60 bytes before
+  appending the 6-byte RCT. Not changed. The PoE8 does not use PRP.
+
+None of the changes alters a frame that is handled correctly today.
+
+Bench on board 1 (`6.18.67-ipifonypoe-v8-11`, 0091–0093 on top of v8),
+all PASS:
+* 20 overlay reloads (`reload4`): 20/20, OIC state and interrupt
+  delivery correct in every cycle.
+* 1000 14-byte frames with EtherType 0x8100, sent from a raw socket
+  on lan4: all 1000 dropped in `dsa_user_xmit()` (`skb:kfree_skb`), none
+  counted by the switch.
+* 1000 200-byte frames tagged VID 100 on lan4, with `tcpdump` on the
+  port so the skbs reach DSA cloned: all 1000 sent by the switch
+  (`tx_uc`), the conduit sending 224 bytes each (tag removed, IFH
+  added). `tcpdump` captured them with the tag intact.
+* 10,000-packet flood pings to the lan4 and lan7 phones with `tcpdump`
+  on the port: 0 loss, 20,000 packets captured per port, none dropped.
+* No new kernel warnings.
 
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). Within the 2026.12
