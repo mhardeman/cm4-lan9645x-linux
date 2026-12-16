@@ -4329,7 +4329,7 @@ static void lan8814_dequeue_tx_skb(struct kszphy_ptp_priv *ptp_priv)
 static void lan8814_get_tx_ts(struct kszphy_ptp_priv *ptp_priv)
 {
 	struct phy_device *phydev = ptp_priv->phydev;
-	u32 reg;
+	int reg;
 
 	do {
 		lan8814_dequeue_tx_skb(ptp_priv);
@@ -4339,7 +4339,7 @@ static void lan8814_get_tx_ts(struct kszphy_ptp_priv *ptp_priv)
 		 */
 		reg = lanphy_read_page_reg(phydev, LAN8814_PAGE_PORT_REGS,
 					   PTP_CAP_INFO);
-	} while (PTP_CAP_INFO_TX_TS_CNT_GET_(reg) > 0);
+	} while (reg > 0 && PTP_CAP_INFO_TX_TS_CNT_GET_(reg) > 0);
 }
 
 static bool lan8814_match_skb(struct kszphy_ptp_priv *ptp_priv,
@@ -4397,7 +4397,7 @@ static void lan8814_get_rx_ts(struct kszphy_ptp_priv *ptp_priv)
 {
 	struct phy_device *phydev = ptp_priv->phydev;
 	struct lan8814_ptp_rx_ts *rx_ts;
-	u32 reg;
+	int reg;
 
 	do {
 		rx_ts = kzalloc(sizeof(*rx_ts), GFP_KERNEL);
@@ -4413,7 +4413,7 @@ static void lan8814_get_rx_ts(struct kszphy_ptp_priv *ptp_priv)
 		 */
 		reg = lanphy_read_page_reg(phydev, LAN8814_PAGE_PORT_REGS,
 					   PTP_CAP_INFO);
-	} while (PTP_CAP_INFO_RX_TS_CNT_GET_(reg) > 0);
+	} while (reg > 0 && PTP_CAP_INFO_RX_TS_CNT_GET_(reg) > 0);
 }
 
 static void lan8814_handle_ptp_interrupt(struct phy_device *phydev, u16 status)
@@ -4444,7 +4444,7 @@ static int lan8814_gpio_process_cap(struct lan8814_shared_priv *shared)
 	struct ptp_clock_event ptp_event = {0};
 	unsigned long nsec;
 	s64 sec;
-	u16 tmp;
+	int tmp;
 
 	/* This is 0 because whatever was the input pin it was mapped it to
 	 * ltc gpio pin 0
@@ -4455,6 +4455,8 @@ static int lan8814_gpio_process_cap(struct lan8814_shared_priv *shared)
 
 	tmp = lanphy_read_page_reg(phydev, LAN8814_PAGE_COMMON_REGS,
 				   PTP_GPIO_CAP_STS);
+	if (tmp < 0)
+		return tmp;
 	if (!(tmp & PTP_GPIO_CAP_STS_PTP_GPIO_RE_STS(0)) &&
 	    !(tmp & PTP_GPIO_CAP_STS_PTP_GPIO_FE_STS(0)))
 		return -1;
@@ -4644,6 +4646,11 @@ static irqreturn_t lan8814_handle_interrupt(struct phy_device *phydev)
 	while (true) {
 		irq_status = lanphy_read_page_reg(phydev, LAN8814_PAGE_PORT_REGS,
 						  PTP_TSU_INT_STS);
+		/* Without this a failed read never ends the loop */
+		if (irq_status < 0) {
+			phy_error(phydev);
+			return ret;
+		}
 		if (!irq_status)
 			break;
 
@@ -7249,6 +7256,11 @@ static irqreturn_t lan8842_handle_interrupt(struct phy_device *phydev)
 	while (true) {
 		irq_status = lanphy_read_page_reg(phydev, LAN8814_PAGE_PORT_REGS,
 						  PTP_TSU_INT_STS);
+		/* Without this a failed read never ends the loop */
+		if (irq_status < 0) {
+			phy_error(phydev);
+			return ret;
+		}
 		if (!irq_status)
 			break;
 
