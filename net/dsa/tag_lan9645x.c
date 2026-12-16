@@ -295,8 +295,8 @@ static struct sk_buff *lan9645x_rcv(struct sk_buff *skb, struct net_device *ndev
 {
 	u64 vlan_tci, tag_type, popcnt, etype_ofs, acl_id, acl_hit, cpuq;
 	u64 src_port, qos_class, rtagd, rct, rx_ts;
-	u8 *orig_skb_data = skb->data;
 	u32 ifh_gap_len = 0;
+	u8 *orig_skb_data;
 	u16 vlan_tpid;
 	u8 *ifh;
 	int err;
@@ -305,6 +305,20 @@ static struct sk_buff *lan9645x_rcv(struct sk_buff *skb, struct net_device *ndev
 	 * to beginning of frame.
 	 */
 	skb_push(skb, ETH_HLEN);
+
+	/* Everything pulled below must be in the linear area: the long prefix,
+	 * the IFH, a gap of up to two popped tags and the Ethernet header. The
+	 * switch puts the prefix and IFH in front of every frame it sends to
+	 * the CPU, so only a malformed frame fails this. pskb_may_pull() may
+	 * move the data, so take pointers into it only afterwards.
+	 */
+	if (unlikely(!pskb_may_pull(skb, LAN9645X_TOTAL_TAG_LEN +
+					 2 * VLAN_HLEN + ETH_HLEN)))
+		return NULL;
+
+	/* Where the conduit left skb->data, for the checksum update below */
+	orig_skb_data = skb->data + ETH_HLEN;
+
 	/* IFH starts after our long prefix */
 	ifh = skb_pull(skb, LAN9645X_LONG_PREFIX_LEN);
 
@@ -366,6 +380,11 @@ static struct sk_buff *lan9645x_rcv(struct sk_buff *skb, struct net_device *ndev
 		}
 		skb_pull_rcsum(skb, ETH_HLEN);
 	} else if (rct) {
+		/* RCT_AVAIL implies a valid 6-byte trailer; check anyway, as
+		 * the length is unsigned.
+		 */
+		if (unlikely(skb->len < HSR_HLEN))
+			return NULL;
 		err = pskb_trim_rcsum(skb, skb->len - HSR_HLEN);
 		if (err) {
 			dev_err(&ndev->dev, "%s: PRP RCT trailer trim err=%d",
