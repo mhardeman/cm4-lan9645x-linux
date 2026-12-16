@@ -216,10 +216,16 @@ lan9645x_xmit_get_vlan_info(struct sk_buff *skb, struct net_device *br,
 	struct vlan_ethhdr *hdr;
 	u16 proto, tci;
 
+	/* Only reached if the user port offers VLAN TX offload, which depends
+	 * on the conduit. Not __vlan_hwaccel_push_inside(): it frees the skb
+	 * when it fails, and DSA frees it again when .xmit returns NULL.
+	 */
 	if (unlikely(skb_vlan_tag_present(skb))) {
-		skb = __vlan_hwaccel_push_inside(skb);
-		if (!skb)
+		if (__vlan_insert_tag(skb, skb->vlan_proto,
+				      skb_vlan_tag_get(skb)))
 			return NULL;
+		skb->protocol = skb->vlan_proto;
+		__vlan_hwaccel_clear_tag(skb);
 	}
 
 	if (!br || !br_vlan_enabled(br)) {
@@ -232,6 +238,11 @@ lan9645x_xmit_get_vlan_info(struct sk_buff *skb, struct net_device *br,
 	br_vlan_get_proto(br, &proto);
 
 	if (ntohs(hdr->h_vlan_proto) == proto) {
+		/* The DSA core has already made the header private. Make sure
+		 * the tag is really there before taking the TCI from it.
+		 */
+		if (unlikely(!pskb_may_pull(skb, VLAN_ETH_HLEN)))
+			return NULL;
 		vlan_remove_tag(skb, &tci);
 		*vlan_tci = tci;
 	} else {
