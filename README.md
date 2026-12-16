@@ -14,9 +14,9 @@ still in the plain-text `README` and in `Documentation/`.
 | CPU conduit | BCM GENET (CM4 on-module PHY) → LAN9645x port |
 | Base | `rpi-6.18.y` @ `5958a3136819` (Linux 6.18.67). Originally developed on `16ae2649dcfa` (Linux 6.18.65) |
 | Feature source | Microchip UNG BSP `bsp-6.18-2026.12` (Linux 6.18.51). Originally ported from `bsp-6.18-2026.09` (Linux 6.18.36) + 2 local pre-patches, both of which are in 2026.12 |
-| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
+| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
 | Kernel release | `6.18.67-ipifonypoe-v8` |
-| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes on 2026-12-15 |
+| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes and OIC interrupt fixes on 2026-12-15 |
 
 Contents:
 
@@ -48,7 +48,9 @@ at 0053). Patches 0056–0074 update it to BSP 2026.12 (tag
 [the update table](#update-to-microchip-ung-bsp-202612) below. Some
 earlier patches are reverted or partly replaced by the update, as their
 rows note. Patches 0075–0077 stop one LAN8814 port from disturbing the
-other three ([shared QSGMII link fixes](#shared-qsgmii-link-fixes)).
+other three ([shared QSGMII link fixes](#shared-qsgmii-link-fixes); tag
+`poe8-6.18.67-v4`). Patches 0078–0080 fix the LAN9645x interrupt
+controller ([OIC interrupt fixes](#oic-interrupt-fixes)).
 
 ### Pre-existing local change
 
@@ -91,7 +93,7 @@ other three ([shared QSGMII link fixes](#shared-qsgmii-link-fixes)).
 | 0039 | mfd: lan9645x-spi: remove the debugfs directory on unbind | Fixes a BSP bug found on hardware: `/sys/kernel/debug/lan9645x` (the `mem` register file) stayed behind after the driver was removed, so the next probe could not create it. **Reverted by 0056:** BSP 2026.12 removes the directory itself (and renames it `lan9645x-<spi device>`); keeping both would free the dentry twice. |
 | 0040 | net: phy: micrel: lan8814: unregister the PTP clock on remove | Fixes a bug found on hardware: the LAN8814 package PHC (`/dev/ptpN`) was never unregistered, so it outlived the PHYs. Also stops the BSP's autoneg-restart work on remove. Applies to LAN8842 too. |
 | 0041 | net: dsa: lan9645x: drop the leaked port node references | Fixes a BSP bug found on hardware: every port node was pinned by an unused `fwnode_handle_get()`, so each overlay removal logged nine "expected refcount 1 instead of 2" errors and leaked the nodes. |
-| 0042 | irqchip: lan9645x-oic: dispose of the IRQ mappings on unbind | Fixes a BSP bug found on hardware: each unbind left the domain's Linux IRQ numbers allocated (8 after the first removal, 3 after each later one). |
+| 0042 | irqchip: lan9645x-oic: dispose of the IRQ mappings on unbind | Fixes a BSP bug found on hardware: each unbind left the domain's Linux IRQ numbers allocated (8 after the first removal, 3 after each later one). Its `disable_irq()` of the host interrupt was replaced in 0078. |
 | 0044 | net: dsa: lan9645x: wait for the devlink release before overlay teardown | Fixes a race found on hardware: DSA's devlink instance dropped its reference on the switch device from an RCU work, sometimes after the overlay had been destroyed. That logged "expected refcount 1 instead of 2 ... ethernet-switch@1" and then a use-after-free (`refcount_t` and `kobject_get` warnings) in `devlink_release` (3 of 43 removals). Adds `devlink_release_barrier()` to the devlink core (release works move from `system_percpu_wq` to their own workqueue) and calls it in `lan9645x_remove()`. |
 | 0046 | net: dsa: lan9645x: free the MDB and FDB entries on teardown | Fixes a BSP leak found on hardware: DSA drops the CPU port's host multicast entries ("Cleaning up multicast address") without calling `.port_mdb_del`, and the driver's teardown only destroyed its mutexes, so four 64-byte MDB entries leaked per overlay removal. Teardown now frees the MDB, PGID and FDB entry lists. The FDB half was dropped in 0066: BSP 2026.12 removed that list. |
 | 0050 | net: dsa: lan9645x: expose the die temperature through hwmon | hwmon device `lan9645x` (`temp1_input`) from the CHIP_TOP PVT sensor. See section 7. |
@@ -156,6 +158,20 @@ from BSP 2026.12. Section 9 has the bench results.
 | 0075 | net: phy: micrel: lan8814: do the QSGMII soft reset once per package again | 0019 took the BSP's LAN8814 code, which lacks upstream `e027c218c482` (in 6.18.35). So every LAN8814 `config_init` reset the package's QSGMII interface (EP4.67): four times at each switch probe, and again on a PHY reset, resume or failed cable test. Restores upstream's `probe_once`/`init_once` split. |
 | 0076 | phy: microchip: lan9645x_serdes: keep a shared QSGMII serdes running | Bringing up any of `lan5`–`lan8` re-ran the full SerDes 0 setup, which holds RX and TX in reset for 1–2 ms. The other three lanes lost sync. The setup is now skipped while another enabled port uses the serdes. |
 | 0077 | README.md: record the shared QSGMII link fixes | This documentation. |
+
+### OIC interrupt fixes
+
+The OIC (`irq-lan9645x-oic`, 0014) collects the switch's interrupt
+sources and drives one host line, CM4 GPIO 21, active low. On the PoE8
+its users are the five CuPHYs (link interrupts for the CPU port and
+`lan1`–`lan4`) and the switch's PTP, PTP-ext and ANA interrupts. Both
+bugs fixed here come from the BSP. Section 9 has the bench results.
+
+| # | Patch | Notes |
+|---|---|---|
+| 0078 | irqchip: lan9645x-oic: never re-enable a disabled source | The IRQ thread re-enabled every source it had handled, even one disabled meanwhile (by `free_irq()`, `disable_irq()`, or the core's spurious-interrupt detector, which masks a nested IRQ without a bus sync). If that source was still mapped to the host line, which the bus sync left so when it disabled a bank's last source, its next assertion stormed GPIO 21 until the core disabled it, and with it every switch interrupt. Now the thread re-enables only unmasked sources, under the bus lock. The bus sync always writes the destination map, and clears sticky bits only for newly unmasked sources. The host interrupt is requested in probe after the mapping-disposal action, so devm frees it first; 0042's unbalanced `disable_irq()` goes. |
+| 0079 | irqchip: lan9645x-oic: fix the drive mode bit and check the DT values | `EXT_DST_INTR_DRV` has one bit per external output, but the driver wrote `microchip,drv_mode` into it as is, which set output 0's bit whatever `microchip,dst_target` chose. Also rejects a `dst_target` above 5, drops a zeroed extra entry in the source table, and refuses to map a hwirq with no source. On the PoE8 (output 0, always driven) the register value is unchanged. |
+| 0080 | README.md: record the OIC interrupt fixes | This documentation. |
 
 ### Microchip pre-patches (already in the BSP tree used as the source)
 
@@ -257,6 +273,10 @@ AT91 and EVB DTs.
 | `drivers/phy/microchip/Makefile` | `:=` for each driver | `+=` | Lets more than one Microchip SerDes driver be enabled (the BSP already fixed this; kept). |
 | LAN8814 QSGMII soft reset | in every `config_init` | once per package, in the first `config_init` (0075) | As upstream `e027c218c482`. The reset is package-wide and interrupts the other three ports. |
 | `lan9645x_serdes` QSGMII setup | full setup, with RX/TX reset, each time a QSGMII port comes up | skipped while another enabled port uses the serdes (0076) | The reset drops sync on all four lanes. |
+| OIC re-enable after handling | every handled source re-enabled | only sources still unmasked, under the bus lock (0078) | A disabled source enabled in hardware stormed the host line. |
+| OIC destination map | not written when a bank has no enabled source; sticky bits of all enabled sources cleared at every bus sync | always written with exactly the enabled sources; sticky bits cleared only for newly unmasked sources (0078) | The stale map let a stray enable assert the host line. |
+| OIC host interrupt | requested in the domain's `init` callback | requested last in probe, freed first on unbind (0078) | Removes the need for 0042's unbalanced `disable_irq()`. |
+| OIC drive mode | `microchip,drv_mode` written to `EXT_DST_INTR_DRV` as is | sets or clears the bit of the chosen output (0079) | The register has one bit per external output. |
 | CuPHY LED blink mode | `CUPHY_LED_CFG.LED_BLINK_MODE` never written (reset value 0, tri-color mode) | port property `microchip,led-single-mode` sets it to 2, single LED mode (0033) | Boards with one LED per jack: tri-color mode spreads link speed across two LEDs. |
 | LAN8814 LED configuration | only `micrel,led-mode` (EP5.0 bit 6) | `microchip,led-enhanced-modes = <led1 led2>` also selects each LED's Enhanced Mode in EP5.1 (0035) | The board needs link/activity on one pin, which the strap modes do not give. |
 | `microchip,led-drive-mode` | CuPHY index and drive value used unchecked | index ≥ 5 or reserved drive value 2 is rejected with a warning (0033) | A bad index wrote to the wrong register. |
@@ -499,7 +519,8 @@ To reproduce the series on a fresh `rpi-6.18.y` checkout at `5958a3136819`:
 `git am ../patches-6.18.67/00*.patch`. For the BSP 2026.09 version, apply
 only 0001–0055 (tag `poe8-6.18.67-v2` is at 0053; 0054/0055 only move
 this README). Tag `poe8-6.18.67-v3` is at 0074, before the shared QSGMII
-link fixes. For the original 6.18.65 series,
+link fixes, and tag `poe8-6.18.67-v4` at 0077, before the OIC interrupt
+fixes. For the original 6.18.65 series,
 use `16ae2649dcfa` and `../patches-6.18.65/`.
 
 ## 9. Verification performed
@@ -742,8 +763,9 @@ and the switch's PCS registers showed:
 The PCS registers were read through regmap debugfs:
 `/sys/kernel/debug/regmap/spi7.0-dev<N>/registers`, offsets `68` (link
 status), `6c` (link-down count) and `70` (sticky). `dev5`–`dev8` are
-`lan7`, `lan8`, `lan5`, `lan6`. Nothing clears the sticky bits in
-this configuration, so only a reboot starts them from zero.
+`lan7`, `lan8`, `lan5`, `lan6`. Nothing clears the sticky bits while
+the switch runs. They read 0 again after a reboot, and also after the
+overlay reloads of the OIC tests below.
 
 Verified on hardware with kernel `6.18.67-ipifonypoe-v8-6` (0056–0076),
 with the phone on `lan7` at 10.10.60.17 as a live load:
@@ -773,6 +795,48 @@ with the phone on `lan7` at 10.10.60.17 as a live load:
   1 of 8 runs. In a traced run that returned nothing, every pair read
   "fail, link pulses" through all 20 retries. Neither fix touches the cable test
   path; see section 10.
+
+**OIC interrupt fixes (0078/0079), 2026-12-15.** A second external
+review reported several faults in `irq-lan9645x-oic`. Checked against
+the code, the LAN9645xF register reference and the running board:
+* Real: the IRQ thread re-enabled sources disabled while it ran, and the
+  bus sync left the destination map stale once a bank had no enabled
+  source. Together they can storm the host line. On the PoE8 that needs
+  a child IRQ freed while the thread services it, with nothing else
+  enabled in its bank (switch teardown), or the core's spurious-interrupt
+  detector disabling a child. The second case turns one misbehaving
+  source into the loss of every switch interrupt, including the CuPHY
+  link interrupts of `lan1`–`lan4`.
+* Harmless here: the bus sync cleared the sticky bits of enabled sources
+  and could re-enable a source in service. All sources are level
+  triggered (`INTR_TRIGGER` is left at its reset value), and a level
+  source's sticky bit cannot be cleared while the source is asserted.
+* Not reachable here: 0042's unbalanced `disable_irq()` on unbind.
+  GPIO 21 has no other user, and the next request resets its depth.
+* Correct by coincidence here: the drive-mode write, because the PoE8
+  uses output 0.
+
+The OIC registers were read through
+`/sys/kernel/debug/regmap/spi7.0-cpu_intr/registers`: `30` `INTR_ENA`,
+`58` `DST_INTR_MAP` of output 0 (`EXT0`), `b8` `EXT_DST_INTR_DRV`.
+
+Verified on hardware with kernel `6.18.67-ipifonypoe-v8-7` (0056–0079):
+* 20 overlay removals and reloads, each removal 0–4 s after an
+  autoneg restart on the phones on `lan3` and `lan4`, so that CuPHY
+  interrupts arrive around teardown. After every load `INTR_ENA` and the
+  map were both `0x0c03f000` (CuPHYs, ANA, PTP), the drive register 1,
+  the host IRQ's disable depth 0, and all 8 child IRQs present. Each
+  removal freed the host IRQ. An autoneg restart on `lan3` after each
+  load raised the CuPHY 3 and host counts. Uplink back in 4–9 s, phone
+  on `lan7` in 1–8 s; IRQ count steady at 40; no suspicious kernel
+  messages.
+* Switch driver unbound alone, OIC still bound, so all its child IRQs
+  were freed: `INTR_ENA` and the map both read 0. Before 0078 the map
+  would have kept the last freed source. (The rebind that followed is
+  covered in section 10.)
+* 6 down/up cycles of `lan5`, `lan6` and `lan8` with 2 ms pings to the
+  phone on `lan7`: 0 of 15,000 lost; QSGMII sticky bits and link-down
+  counters stayed 0.
 
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). Within the 2026.12
@@ -830,6 +894,12 @@ as the BSP has them, because the upstream bindings are still changing.
   lane stuck out of sync can be recovered only by taking all four ports
   down, then bringing one up. The driver's lost-sync recovery
   (`phy_calibrate()` from link down) has never applied to QSGMII.
+* **Rebinding the switch driver alone:** after unbinding and rebinding
+  only `lan9645x-switch` (2026-12-15, kernel `v8-7`), the ports linked up
+  and joined the bridge, with link interrupts delivered, but no traffic
+  passed until the overlay was reloaded. Not investigated, and not known
+  whether older kernels behave the same. The poe8 daemon always reloads
+  the whole overlay instead.
 * With the stock `bcm2711_defconfig` (`BRIDGE=m`), the LAN9645x driver
   cannot be enabled. This is by design; use the fragment.
 * `pinctrl-microchip-sgpio` holds a raw spinlock in its IRQ-type path. That
