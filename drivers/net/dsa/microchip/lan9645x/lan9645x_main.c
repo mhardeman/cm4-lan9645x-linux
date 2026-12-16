@@ -5,9 +5,7 @@
 #include <linux/debugfs.h>
 #include <linux/platform_device.h>
 #include <linux/phy/phy.h>
-#include <linux/rtnetlink.h>
 #include <net/pkt_sched.h>
-#include <net/switchdev.h>
 
 #include "lan9645x_main.h"
 #include "lan9645x_stats.h"
@@ -2869,54 +2867,20 @@ static void lan9645x_remove(struct platform_device *pdev)
 	dev_set_drvdata(&pdev->dev, NULL);
 }
 
-/* Stop everything that could run asynchronously against the switch state,
- * for system shutdown, where .teardown does not run. The IRQs go first, as
- * their handlers schedule PTP work. The works are disabled, not just
- * cancelled, so nothing can queue them again. The PHCs are unregistered,
- * which also stops their aux worker and makes their character devices
- * defunct.
+/* System shutdown. spi-bcm2835 uses its remove function as .shutdown: right
+ * after this returns it unregisters the SPI controller, which unbinds the
+ * LAN9645x MFD and removes this device. With only dsa_switch_shutdown()
+ * here, .remove would then be a no-op and devres would free the switch
+ * state without .teardown, while the CPU port's phylink and the PHYs'
+ * interrupts were still live. So tear the switch down fully now, exactly
+ * as an unbind does. dsa_unregister_switch() releases the conduit as
+ * dsa_switch_shutdown() would (DSA requires one of the two, not both), and
+ * lan9645x_remove() clears drvdata, so the .remove that follows returns
+ * at once.
  */
-static void lan9645x_quiesce(struct lan9645x *lan9645x)
-{
-	lan9645x_free_irqs(lan9645x);
-	disable_work_sync(&lan9645x->host_flood_work);
-	disable_delayed_work_sync(&lan9645x->fp_work);
-	disable_delayed_work_sync(&lan9645x->hsr.proxy_refresh_work);
-	if (lan9645x->frer)
-		disable_delayed_work_sync(&lan9645x->frer->cnt_work);
-	lan9645x_ptp_deinit(lan9645x);
-}
-
 static void lan9645x_shutdown(struct platform_device *pdev)
 {
-	struct lan9645x *lan9645x = dev_get_drvdata(&pdev->dev);
-
-	if (!lan9645x)
-		return;
-
-	lan9645x_stats_deinit(lan9645x);
-
-	dsa_switch_shutdown(lan9645x->ds);
-
-	/* Clearing drvdata below turns a later .remove into a no-op, as DSA
-	 * requires after dsa_switch_shutdown(). The switch is still removed
-	 * though: spi-bcm2835 unregisters its controller on shutdown, which
-	 * unbinds the LAN9645x MFD and its children, and devres then frees
-	 * this driver's state without .teardown having run. So nothing may be
-	 * left that can run afterwards:
-	 *  - process the switchdev operations deferred while
-	 *    dsa_switch_shutdown() closed the ports (e.g. bridge STP state
-	 *    changes), while the switch is still accessible;
-	 *  - stop the IRQ handlers, the works and the PHCs.
-	 */
-	rtnl_lock();
-	switchdev_deferred_process();
-	rtnl_unlock();
-
-	if (lan9645x->ds->setup)
-		lan9645x_quiesce(lan9645x);
-
-	dev_set_drvdata(&pdev->dev, NULL);
+	lan9645x_remove(pdev);
 }
 
 static const struct of_device_id lan9645x_switch_of_match[] = {
