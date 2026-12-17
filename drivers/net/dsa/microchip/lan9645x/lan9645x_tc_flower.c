@@ -595,13 +595,13 @@ static int lan9645x_tc_flower_action_check(struct vcap_control *vctrl,
 		return -EOPNOTSUPP;
 
 	flow_action_for_each(idx, actent, act) {
-		if (action_mask & BIT(actent->id) && actent->id != FLOW_ACTION_VLAN_PUSH) {
+		if (action_mask & BIT_ULL(actent->id) && actent->id != FLOW_ACTION_VLAN_PUSH) {
 			/* TODO: would be helpful to be able show action name violation here... */
 			NL_SET_ERR_MSG_MOD(fco->common.extack,
 					   "More actions of the same type");
 			return -EINVAL;
 		}
-		action_mask |= BIT(actent->id);
+		action_mask |= BIT_ULL(actent->id);
 		last_actent = actent; /* Save last action for later check */
 	}
 
@@ -624,8 +624,8 @@ static int lan9645x_tc_flower_action_check(struct vcap_control *vctrl,
 	}
 
 	/* Catch unsupported combinations of actions */
-	if (action_mask & BIT(FLOW_ACTION_TRAP) &&
-	    action_mask & BIT(FLOW_ACTION_ACCEPT)) {
+	if (action_mask & BIT_ULL(FLOW_ACTION_TRAP) &&
+	    action_mask & BIT_ULL(FLOW_ACTION_ACCEPT)) {
 		NL_SET_ERR_MSG_MOD(fco->common.extack,
 				   "Cannot combine pass and trap action");
 		return -EOPNOTSUPP;
@@ -1264,6 +1264,20 @@ static int lan9645x_tc_add_rule_counter(struct lan9645x *lan9645x,
 	}
 }
 
+static void lan9645x_tc_free_counter_id(struct lan9645x *lan9645x,
+					struct vcap_admin *admin, u32 counter_id)
+{
+	switch (admin->vtype) {
+	case VCAP_TYPE_ES0:
+		/* ESDX 0 is reserved: a rule without an ESDX of its own */
+		if (counter_id)
+			lan9645x_tc_esdx_free(lan9645x, counter_id);
+		return;
+	default:
+		return;
+	}
+}
+
 static void lan9645x_tc_free_rule_counter(struct lan9645x *lan9645x,
 					  struct vcap_admin *admin, u32 rid)
 {
@@ -1275,14 +1289,9 @@ static void lan9645x_tc_free_rule_counter(struct lan9645x *lan9645x,
 		return;
 
 	counter_id = vcap_rule_get_counter_id(vrule);
+	vcap_free_rule(vrule);
 
-	switch (admin->vtype) {
-	case VCAP_TYPE_ES0:
-		lan9645x_tc_esdx_free(lan9645x, counter_id);
-		return;
-	default:
-		return;
-	}
+	lan9645x_tc_free_counter_id(lan9645x, admin, counter_id);
 }
 
 static int lan9645x_tc_add_rule_copy(struct lan9645x_port *p,
@@ -1359,15 +1368,19 @@ static int lan9645x_tc_add_rule_copy(struct lan9645x_port *p,
 		dev_err(lan9645x->dev, "could not validate rule: %u\n",
 			vrule->id);
 		vcap_set_tc_exterr(fco, vrule);
-		lan9645x_tc_free_rule_counter(lan9645x, admin, vrule->id);
-		goto out;
+		goto err_counter;
 	}
 	err = vcap_add_rule(vrule);
 	if (err) {
 		dev_err(lan9645x->dev, "could not add rule: %u\n", vrule->id);
-		lan9645x_tc_free_rule_counter(lan9645x, admin, vrule->id);
-		goto out;
+		goto err_counter;
 	}
+	goto out;
+
+err_counter:
+	/* Not in the VCAP, so not found by its id: free from the copy */
+	lan9645x_tc_free_counter_id(lan9645x, admin,
+				    vcap_rule_get_counter_id(vrule));
 out:
 	vcap_free_rule(vrule);
 	return err;
@@ -1391,11 +1404,30 @@ static int lan9645x_tc_add_remaining_rules(struct lan9645x_port *p,
 			err = lan9645x_tc_add_rule_copy(p, fco, erule,
 							poly_rule);
 			if (err)
-				break;
+				return err;
 		}
 	}
 
 	return err;
+}
+
+/* Delete the copies of a filter already in the VCAP, after a later copy
+ * failed: they refer to the policer, mirror and stream resources that are
+ * then freed.
+ */
+static void lan9645x_tc_del_rule_copies(struct lan9645x_port *p,
+					struct vcap_admin *admin, u64 cookie)
+{
+	struct vcap_control *vctrl = p->lan9645x->vcap_ctrl;
+	struct net_device *ndev = lan9645x_port_to_ndev(p);
+	int rule_id;
+
+	while ((rule_id = vcap_lookup_rule_by_cookie_ndev(vctrl, cookie,
+							  ndev)) > 0) {
+		lan9645x_tc_free_rule_counter(p->lan9645x, admin, rule_id);
+		if (vcap_del_rule(vctrl, ndev, rule_id))
+			break;
+	}
 }
 
 static int lan9645x_tc_add_goto_link(struct lan9645x *lan9645x,
@@ -2079,6 +2111,7 @@ static int lan9645x_tc_handle_mirred(struct lan9645x_act_state *s,
 {
 	struct lan9645x *lan9645x = p->lan9645x;
 	struct lan9645x_port *mirror_to;
+	struct lan9645x_mirror *m;
 
 	mirror_to = lan9645x_port_from_netdev(act->dev);
 	if (!mirror_to) {
@@ -2094,10 +2127,15 @@ static int lan9645x_tc_handle_mirred(struct lan9645x_act_state *s,
 	}
 
 	if (!s->m) {
-		s->m = lan9645x_mirror_get(lan9645x, mirror_to->chip_port,
-					   extack);
-		if (IS_ERR(s->m))
-			return PTR_ERR(s->m);
+		/* Only a reference actually taken may be dropped by the
+		 * cleanup, which tests s->m: an error pointer would drop
+		 * another rule's reference.
+		 */
+		m = lan9645x_mirror_get(lan9645x, mirror_to->chip_port,
+					extack);
+		if (IS_ERR(m))
+			return PTR_ERR(m);
+		s->m = m;
 	}
 
 	return vcap_rule_add_action_bit(vrule, VCAP_AF_MIRROR_ENA, VCAP_BIT_1);
@@ -2623,6 +2661,8 @@ static int lan9645x_tc_flower_template_create(struct lan9645x_port *port,
 				VCAP_USER_TC, fco->common.prio, 0);
 	if (IS_ERR(vrule)) {
 		err = PTR_ERR(vrule);
+		/* vcap_free_rule() takes NULL, not an error pointer */
+		vrule = NULL;
 		goto out;
 	}
 
@@ -2904,6 +2944,8 @@ int lan9645x_tc_flower_add(struct lan9645x_port *p, struct flow_cls_offload *f,
 	}
 
 	err = lan9645x_tc_add_remaining_rules(p, f, vrule, admin, &multi);
+	if (err)
+		lan9645x_tc_del_rule_copies(p, admin, f->cookie);
 
 out:
 	if (err)
