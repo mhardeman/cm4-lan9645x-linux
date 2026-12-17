@@ -3143,16 +3143,35 @@ static int ksz886x_cable_test_get_status(struct phy_device *phydev,
 #define LAN8814_DCQ_SQI_MAX				7
 #define LAN8814_DCQ_SQI_VAL_MASK			GENMASK(3, 1)
 
+/* Select an extended page register for the data access that follows.
+ * Returns 0 or the first write error: after a failed write the data access
+ * could reach another register. Called with the MDIO bus locked.
+ */
+static int __lanphy_select_page_reg(struct phy_device *phydev, int page,
+				    u32 addr)
+{
+	int ret;
+
+	ret = __phy_write(phydev, LAN_EXT_PAGE_ACCESS_CONTROL, page);
+	if (ret)
+		return ret;
+
+	ret = __phy_write(phydev, LAN_EXT_PAGE_ACCESS_ADDRESS_DATA, addr);
+	if (ret)
+		return ret;
+
+	return __phy_write(phydev, LAN_EXT_PAGE_ACCESS_CONTROL,
+			   page | LAN_EXT_PAGE_ACCESS_CTRL_EP_FUNC);
+}
+
 static int lanphy_read_page_reg(struct phy_device *phydev, int page, u32 addr)
 {
 	int data;
 
 	phy_lock_mdio_bus(phydev);
-	__phy_write(phydev, LAN_EXT_PAGE_ACCESS_CONTROL, page);
-	__phy_write(phydev, LAN_EXT_PAGE_ACCESS_ADDRESS_DATA, addr);
-	__phy_write(phydev, LAN_EXT_PAGE_ACCESS_CONTROL,
-		    (page | LAN_EXT_PAGE_ACCESS_CTRL_EP_FUNC));
-	data = __phy_read(phydev, LAN_EXT_PAGE_ACCESS_ADDRESS_DATA);
+	data = __lanphy_select_page_reg(phydev, page, addr);
+	if (!data)
+		data = __phy_read(phydev, LAN_EXT_PAGE_ACCESS_ADDRESS_DATA);
 	phy_unlock_mdio_bus(phydev);
 
 	return data;
@@ -3161,18 +3180,19 @@ static int lanphy_read_page_reg(struct phy_device *phydev, int page, u32 addr)
 static int lanphy_write_page_reg(struct phy_device *phydev, int page, u16 addr,
 				 u16 val)
 {
-	phy_lock_mdio_bus(phydev);
-	__phy_write(phydev, LAN_EXT_PAGE_ACCESS_CONTROL, page);
-	__phy_write(phydev, LAN_EXT_PAGE_ACCESS_ADDRESS_DATA, addr);
-	__phy_write(phydev, LAN_EXT_PAGE_ACCESS_CONTROL,
-		    page | LAN_EXT_PAGE_ACCESS_CTRL_EP_FUNC);
+	int ret;
 
-	val = __phy_write(phydev, LAN_EXT_PAGE_ACCESS_ADDRESS_DATA, val);
-	if (val != 0)
-		phydev_err(phydev, "Error: phy_write has returned error %d\n",
-			   val);
+	phy_lock_mdio_bus(phydev);
+	ret = __lanphy_select_page_reg(phydev, page, addr);
+	/* Not into val: a u16 would make the error positive */
+	if (!ret)
+		ret = __phy_write(phydev, LAN_EXT_PAGE_ACCESS_ADDRESS_DATA, val);
 	phy_unlock_mdio_bus(phydev);
-	return val;
+
+	if (ret)
+		phydev_err(phydev, "Error: phy_write has returned error %d\n",
+			   ret);
+	return ret;
 }
 
 static int lanphy_modify_page_reg(struct phy_device *phydev, int page, u16 addr,
@@ -3181,12 +3201,11 @@ static int lanphy_modify_page_reg(struct phy_device *phydev, int page, u16 addr,
 	int ret;
 
 	phy_lock_mdio_bus(phydev);
-	__phy_write(phydev, LAN_EXT_PAGE_ACCESS_CONTROL, page);
-	__phy_write(phydev, LAN_EXT_PAGE_ACCESS_ADDRESS_DATA, addr);
-	__phy_write(phydev, LAN_EXT_PAGE_ACCESS_CONTROL,
-		    (page | LAN_EXT_PAGE_ACCESS_CTRL_EP_FUNC));
-	ret = __phy_modify_changed(phydev, LAN_EXT_PAGE_ACCESS_ADDRESS_DATA,
-				   mask, set);
+	ret = __lanphy_select_page_reg(phydev, page, addr);
+	if (!ret)
+		ret = __phy_modify_changed(phydev,
+					   LAN_EXT_PAGE_ACCESS_ADDRESS_DATA,
+					   mask, set);
 	phy_unlock_mdio_bus(phydev);
 
 	if (ret < 0)
@@ -5022,19 +5041,16 @@ static int lan8814_pvt_enable(struct phy_device *phydev)
 {
 	int ret;
 
-	/* lanphy_write_page_reg() returns a failed write's error truncated
-	 * to u16, i.e. as a positive value: treat any non-zero as -EIO.
-	 */
 	ret = lanphy_write_page_reg(phydev, LAN8814_PAGE_COMMON_REGS,
 				    LAN8814_PVT_THERM_COMP_CTL, 1);
 	if (ret)
-		return -EIO;
+		return ret;
 
 	ret = lanphy_write_page_reg(phydev, LAN8814_PAGE_COMMON_REGS,
 				    LAN8814_PVT_SAMPLE_TIME,
 				    LAN8814_PVT_SAMPLE_TIME_MS);
 	if (ret)
-		return -EIO;
+		return ret;
 
 	ret = lanphy_modify_page_reg(phydev, LAN8814_PAGE_COMMON_REGS,
 				     LAN8814_PVT_CTRL1,
