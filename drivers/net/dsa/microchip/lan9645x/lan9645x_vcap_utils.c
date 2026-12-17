@@ -116,7 +116,7 @@ static int lan9645x_is1_add_dmac(struct lan9645x_port *port,
 	if (!err)
 		err = lan9645x_vcap_rule_val_add(vrule, ETH_P_ALL);
 	vcap_free_rule(vrule);
-	return 0;
+	return err;
 }
 
 int lan9645x_add_prio_is1_rule(struct lan9645x_port *port, enum vcap_user user,

@@ -77,7 +77,7 @@ static int lan9645x_vcap_is1_cid_to_lookup(int cid)
 	    cid < LAN9645X_VCAP_CID_IS1_L2)
 		lookup = 1;
 	else if (cid >= LAN9645X_VCAP_CID_IS1_L2 &&
-		 cid < LAN9645X_VCAP_CID_IS1_MAX)
+		 cid <= LAN9645X_VCAP_CID_IS1_MAX)
 		lookup = 2;
 
 	return lookup;
@@ -86,7 +86,7 @@ static int lan9645x_vcap_is1_cid_to_lookup(int cid)
 static int lan9645x_vcap_is2_cid_to_lookup(int cid)
 {
 	if (cid >= LAN9645X_VCAP_CID_IS2_L1 &&
-	    cid < LAN9645X_VCAP_CID_IS2_MAX)
+	    cid <= LAN9645X_VCAP_CID_IS2_MAX)
 		return 1;
 
 	return 0;
@@ -1161,7 +1161,20 @@ void lan9645x_vcap_restore_port_keyset(struct net_device *ndev,
 			ANA_VCAP_CFG(portno));
 		break;
 	case VCAP_TYPE_IS2:
-		lan_wr(snap->cfg, lan9645x, ANA_VCAP_S2_CFG(portno));
+		/* ANA_VCAP_S2_CFG holds both lookups, and the IS2 enable:
+		 * restore only the frame type selectors of this lookup, the
+		 * fields lan9645x_vcap_is2_set_port_keyset() changes. The
+		 * other lookup may have changed since the snapshot.
+		 */
+		lookup = lan9645x_vcap_is2_cid_to_lookup(cid);
+		lan_rmw(snap->cfg,
+			ANA_VCAP_S2_CFG_ARP_DIS_SET(BIT(lookup)) |
+			ANA_VCAP_S2_CFG_IP_TCPUDP_DIS_SET(BIT(lookup)) |
+			ANA_VCAP_S2_CFG_IP_OTHER_DIS_SET(BIT(lookup)) |
+			ANA_VCAP_S2_CFG_OAM_DIS_SET(BIT(lookup)) |
+			(lookup ? ANA_VCAP_S2_CFG_IP6_CFG_LOOKUP2 :
+				  ANA_VCAP_S2_CFG_IP6_CFG_LOOKUP1),
+			lan9645x, ANA_VCAP_S2_CFG(portno));
 		break;
 	default:
 		break;
