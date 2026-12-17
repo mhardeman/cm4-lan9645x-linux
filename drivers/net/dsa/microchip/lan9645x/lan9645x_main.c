@@ -484,6 +484,7 @@ static int lan9645x_parse_ports_node(struct lan9645x *lan9645x)
 				"Too many ports in device tree. Max ports supported by SKU: %d \n",
 				max_ports);
 			err = -ENODEV;
+			fwnode_handle_put(portnp);
 			goto err_free_ports;
 		}
 
@@ -494,7 +495,7 @@ static int lan9645x_parse_ports_node(struct lan9645x *lan9645x)
 			goto err_free_ports;
 		}
 
-		if (!(p >= 0 && p <= lan9645x->num_phys_ports)) {
+		if (p >= lan9645x->num_phys_ports) {
 			dev_err(dev,
 				"Port number in device tree is invalid %u (property \"reg\")\n",
 				p);
@@ -619,7 +620,9 @@ static int lan9645x_setup(struct dsa_switch *ds)
 	all_phys_ports = GENMASK(lan9645x->num_phys_ports - 1, 0);
 	all_ports = all_phys_ports | BIT(CPU_PORT);
 
-	lan9645x_reset_switch(lan9645x);
+	err = lan9645x_reset_switch(lan9645x);
+	if (err)
+		return err;
 
 	dbg_name = devm_kasprintf(dev, GFP_KERNEL, "lan9645x_sw-%s",
 				  dev_name(dev->parent));
@@ -685,6 +688,16 @@ static int lan9645x_setup(struct dsa_switch *ds)
 	}
 	lan9645x->ana_irq = platform_get_irq_byname(to_platform_device(dev),
 						    "lan9645x-ana");
+
+	/* Each interrupt is optional, but one whose controller has not probed
+	 * yet must not be taken as absent.
+	 */
+	if (lan9645x->ptp_irq == -EPROBE_DEFER ||
+	    lan9645x->ptp_ext_irq == -EPROBE_DEFER ||
+	    lan9645x->ana_irq == -EPROBE_DEFER) {
+		err = -EPROBE_DEFER;
+		goto err_streamt;
+	}
 
 	err = lan9645x_tag_npi_setup(ds);
 	if (err) {
