@@ -14,9 +14,9 @@ still in the plain-text `README` and in `Documentation/`.
 | CPU conduit | BCM GENET (CM4 on-module PHY) → LAN9645x port |
 | Base | `rpi-6.18.y` @ `5958a3136819` (Linux 6.18.67). Originally developed on `16ae2649dcfa` (Linux 6.18.65) |
 | Feature source | Microchip UNG BSP `bsp-6.18-2026.12` (Linux 6.18.51). Originally ported from `bsp-6.18-2026.09` (Linux 6.18.36) + 2 local pre-patches, both of which are in 2026.12 |
-| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v12` (switch setup and AFI fixes), `poe8-6.18.67-v11` (page register accessors), `poe8-6.18.67-v10` (LAN8814 fixes), `poe8-6.18.67-v9` (tag driver fixes), `poe8-6.18.67-v8` (MDIO controller fixes), `poe8-6.18.67-v7` (MFD SPI fixes), `poe8-6.18.67-v6` (shutdown teardown), `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
+| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v13` (VCAP netlink, CBS, PTP and tc flower fixes), `poe8-6.18.67-v12` (switch setup and AFI fixes), `poe8-6.18.67-v11` (page register accessors), `poe8-6.18.67-v10` (LAN8814 fixes), `poe8-6.18.67-v9` (tag driver fixes), `poe8-6.18.67-v8` (MDIO controller fixes), `poe8-6.18.67-v7` (MFD SPI fixes), `poe8-6.18.67-v6` (shutdown teardown), `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
 | Kernel release | `6.18.67-ipifonypoe-v8` |
-| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes, OIC interrupt fixes, shutdown teardown and MFD SPI fixes on 2026-12-15; MDIO controller and tag driver fixes on 2026-12-16; LAN8814 interrupt and work fixes on 2026-12-16; page register accessor fix, switch setup and AFI fixes on 2026-12-17 |
+| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes, OIC interrupt fixes, shutdown teardown and MFD SPI fixes on 2026-12-15; MDIO controller and tag driver fixes on 2026-12-16; LAN8814 interrupt and work fixes on 2026-12-16; page register accessor fix, switch setup and AFI fixes, VCAP netlink, CBS, PTP and tc flower fixes on 2026-12-17 |
 
 Contents:
 
@@ -65,7 +65,11 @@ workaround works ([LAN8814 fixes](#lan8814-fixes); tag
 accessors return errors ([page register accessors](#page-register-accessors);
 tag `poe8-6.18.67-v11`). Patches 0099–0101 fix the switch setup's error
 handling and the AFI injection header ([switch setup and AFI
-fixes](#switch-setup-and-afi-fixes); tag `poe8-6.18.67-v12`).
+fixes](#switch-setup-and-afi-fixes); tag `poe8-6.18.67-v12`). Patches
+0102–0107 harden the VCAP netlink interface and fix the CBS, PTP and tc
+flower offloads ([VCAP netlink, CBS, PTP and tc flower
+fixes](#vcap-netlink-cbs-ptp-and-tc-flower-fixes); tag
+`poe8-6.18.67-v13`).
 
 ### Pre-existing local change
 
@@ -286,6 +290,24 @@ of which the PoE8 uses. Section 9 has the review these came from.
 | 0100 | net: dsa: lan9645x: give AFI frames a destination port set | The frames sent for the AFI to capture had the port number in the injection header's DSTS field, which holds a port set. No effect on the hardware, which ignores DSTS for these frames, but now as defined and as in lan966x. |
 | 0101 | README.md: record the switch setup and AFI fixes | This documentation. |
 
+### VCAP netlink, CBS, PTP and tc flower fixes
+
+In the BSP's VCAP library and its netlink interface, and in the LAN9645x
+switch driver. Of these, only the VCAP netlink interface is reachable on
+the PoE8 as configured: it is registered at every probe (root only). The
+others need a cbs qdisc, hardware timestamping or tc flower filters on a
+switch port, none of which the PoE8 sets up. Section 9 has the review
+these came from.
+
+| # | Patch | Notes |
+|---|---|---|
+| 0102 | net: microchip: vcap: harden the VCAP netlink interface | A key or action value attribute had no length limit and was copied at its own length into a 32 or 16 byte union on the stack: a stack overflow. The VCAP type indexed a 5 entry array unchecked. An unknown rule id passed `ERR_PTR(-ENOENT)` on; three commands leaked the rule copy; message build failures were ignored; the platform list was changed without RTNL, which its readers hold. In the library: the decode error path leaked the rule, and the unused-address test could never match (wrong mask stream, and a zero mask for 96 bit VCAPs). |
+| 0103 | net: dsa: lan9645x: check the CBS offload parameters | A send slope of 0 divided by zero, and the burst was computed in 32 bits, wrapping for a credit range above about 2 kB at 1 Gbit/s. Bad parameters are now refused, as in lan966x, and the burst computed in 64 bits and range checked. |
+| 0104 | net: dsa: lan9645x: fix PTP timestamping flaws | The two-step FIFO handler did not advance past an entry it skipped, so it re-read it until its budget ran out and TX timestamps stopped; the FIFO's TX port indexed `ports[]` unchecked; stamps in the last 16 ns of a second came out a second early; the RX worker read the PHC per frame with an unbounded queue (now once per batch, at most 128 queued); `HWTSTAMP_FILTER_ALL` was reported for every filter (now the PTP event filter actually trapped; ALL and NTP_ALL refused); the PHC was registered before its fields were set; the debug log could dereference NULL for short or non-PTP frames. |
+| 0105 | net: dsa: lan9645x: fix tc flower error paths | A refused mirred action (mirror already towards another port) dropped another rule's mirror reference, and could free it in use; a failed template passed an error pointer to `vcap_free_rule()`; every ES0 filter delete leaked a rule copy; a failed multi-rule filter left its other rules in the VCAP while freeing their resources. |
+| 0106 | net: dsa: lan9645x: fix VCAP keyset restore and chain ranges | Destroying an IS2 chain template rewrote the whole `ANA_VCAP_S2_CFG`, undoing the other lookup's changes; now only the template's lookup is restored. The last chain of IS1 lookup 2 and IS2 lookup 1 mapped to lookup 0. The MRP DMAC rule's errors were dropped. |
+| 0107 | README.md: record the VCAP netlink, CBS, PTP and tc flower fixes | This documentation. |
+
 ### Microchip pre-patches (already in the BSP tree used as the source)
 
 Both are part of BSP 2026.12 itself.
@@ -408,6 +430,11 @@ AT91 and EVB DTs.
 | Extended page register accessors | a failed write returned as a positive value; the register-select writes unchecked | errors returned negative; the data access skipped after a failed select (0097) | Also upstream. |
 | Switch setup errors | RAM initialisation timeout ignored; `-EPROBE_DEFER` from the interrupt lookups taken as no interrupt | setup fails or defers (0099) | |
 | AFI injection header | DSTS set to the port number | DSTS set to the port's bit (0100) | No effect on the hardware. |
+| VCAP netlink input | value length, VCAP type and rule id trusted | bounded and checked; rule copies freed; list changed under RTNL (0102) | The value overflowed the stack. |
+| CBS parameters | used as given, burst in 32 bits | refused unless valid, as in lan966x; 64 bit burst, range checked (0103) | |
+| PTP timestamping | FIFO stalled on a skipped entry; stamps a second early near a second boundary; `HWTSTAMP_FILTER_ALL` reported | FIFO advanced; stamps normalised; the trapped PTP event filter reported, ALL and NTP_ALL refused (0104) | ptp4l accepts the reported filters. |
+| tc flower error paths | references dropped and rules left behind on failure | rolled back (0105) | |
+| IS2 template destroy | whole `ANA_VCAP_S2_CFG` restored | only the template's lookup (0106) | |
 | Cable test | LAN9645x tests pair A right after disabling autoneg; negative fault distances wrap | waits 100 ms first, on LAN9645x and LAN8814 (0070, 0072); distance clamped at 0 m (0071) | Pair A always read OK on the LAN9645x; distances of 42949672 m. |
 | lan966x, sparx5 | the BSP's own drivers, converted to the new VCAP API | upstream drivers with only the VCAP API change (0069) | Not used on the PoE8; kept as close to stock as possible, but buildable. |
 
@@ -653,7 +680,9 @@ tag `poe8-6.18.67-v6` at 0082, before the MFD SPI fixes, tag
 `poe8-6.18.67-v9` at 0093, before the LAN8814 fixes, tag
 `poe8-6.18.67-v10` at 0096, before the page register accessor fix,
 tag `poe8-6.18.67-v11` at 0098, before the switch setup and AFI fixes,
-and tag `poe8-6.18.67-v12` at 0101. For the original 6.18.65 series,
+tag `poe8-6.18.67-v12` at 0101, before the VCAP netlink, CBS, PTP and
+tc flower fixes, and tag `poe8-6.18.67-v13` at 0107. For the original
+6.18.65 series,
 use `16ae2649dcfa` and `../patches-6.18.65/`.
 
 ## 9. Verification performed
@@ -1314,6 +1343,57 @@ all PASS:
 * No new kernel warnings.
 
 The deferral and RAM timeout paths were checked by review only.
+
+**VCAP netlink, CBS, PTP and tc flower fixes (0102–0106), 2026-12-17.**
+A twelfth external review made claims about PTP, TSN/QoS, tc
+flower/VCAP, bridging, MRP/HSR, the VCAP, MRP, AFI and QoS netlink
+libraries and the core hooks. They were checked against the code, the
+upstream lan966x/sparx5 drivers and the board. About a quarter were
+false, often with the wrong function or mechanism, and almost all are in
+BSP code. Only the VCAP netlink stack overflow was reachable on the
+PoE8 as configured. The VCAP netlink, CBS, PTP and tc flower/VCAP flaws
+that were real were fixed (0102–0106). The rest were not adopted: either
+not real, not reachable, or left to the BSP.
+
+Bench on board 1 (`6.18.67-ipifonypoe-v8-15`, 0102–0106 on top of v12),
+all PASS:
+* VCAP netlink (a client for the `mchp_vcap_nl` family): VCAP types the
+  switch does not have (1, 2, 5) refused as invalid, and types past the
+  range (6, 200, 255) by the policy; values of 33 and 4000 bytes
+  refused without harm; an unknown rule id refused by every command.
+  1000 rounds of get and counter reset on each of the 8 ES0 rules
+  (16,000 commands) left the kmalloc caches unchanged.
+* CBS on lan2: a send slope of 0, all zero parameters, and
+  locredit > hicredit refused with the registers untouched; class A
+  parameters (20 Mbit/s) programmed as `QSYS_CIR_CFG` rate 200, burst 1;
+  a credit range of ±2,000,000 bytes, which wrapped before, refused as
+  past the burst field, keeping the previous shaper; delete turns the
+  shaper off.
+* PTP on lan4 (the switch PHC): 220 of 220 TX timestamps within the
+  window of PHC reads around the send, every fourth sent in the last
+  2 ms of a second; the ptp interrupt count rose by the frame count.
+  With `ptp/enable_log` on, short non-PTP frames timestamped on request
+  were stamped with no fault. RX filter requests map to `PTP_V1_L4_EVENT`
+  and `PTP_V2_EVENT`; ALL and NTP_ALL are refused with `ERANGE`; the
+  PTP trap rules appear in and leave the VCAP with the setting.
+* tc flower on lan2/lan6: with a matchall mirror from lan2 to lan5, a
+  flower mirror on lan6 to lan8 refused three times, the lan5 mirror
+  staying in `ANA_MIRRORPORTS`; a flower mirror to lan5 shares it and
+  keeps it after the matchall is deleted; once both are gone a mirror to
+  lan8 is accepted. 900 ES0 filter adds and deletes showed no leak in
+  the driver.
+* IS2 chain templates (`protocol ip`) on both lookups of lan2:
+  destroying lookup 0's template left lookup 1's frame type selectors in
+  `ANA_VCAP_S2_CFG`, and destroying both restored the original value.
+* 20 overlay reloads (`reload4`): 20/20, OIC state and interrupt
+  delivery correct in every cycle; the VCAP netlink family registered
+  and unregistered cleanly each time, and answered as before
+  afterwards.
+* No new kernel warnings.
+
+The RX timestamp path, the PTP FIFO skip, the 16 ns normalisation and
+the multi-rule flower rollback were checked by review only (the board's
+PTP is not in use, and no flower filter here needs several rules).
 
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). Within the 2026.12
