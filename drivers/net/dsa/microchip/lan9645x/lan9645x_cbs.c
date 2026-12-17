@@ -7,8 +7,15 @@
 int lan9645x_cbs_add(struct lan9645x *lan9645x, int port,
 		     struct tc_cbs_qopt_offload *qopt)
 {
-	u32 cir, cbs;
+	u64 cir, cbs;
 	u8 se_idx;
+
+	/* The shaper needs a positive idle slope, a negative send slope and
+	 * hicredit above locredit; the cbs qdisc does not check them.
+	 */
+	if (qopt->idleslope <= 0 || qopt->sendslope >= 0 ||
+	    qopt->locredit >= qopt->hicredit)
+		return -EINVAL;
 
 	se_idx = 0 + port * NUM_PRIO_QUEUES + qopt->queue;
 
@@ -18,20 +25,24 @@ int lan9645x_cbs_add(struct lan9645x *lan9645x, int port,
 		qopt->locredit, qopt->hicredit);
 
 	cir = qopt->idleslope;
-	cbs = (qopt->idleslope - qopt->sendslope) *
-		(qopt->hicredit - qopt->locredit) / -qopt->sendslope;
+	/* The product overflows 32 bits for a credit range above about
+	 * 2 kB at 1 Gbit/s: compute it at full precision.
+	 */
+	cbs = mul_u64_u64_div_u64((s64)qopt->idleslope - qopt->sendslope,
+				  (s64)qopt->hicredit - qopt->locredit,
+				  -(s64)qopt->sendslope);
 
 	/* Rate unit is 100 kbps */
-	cir = DIV_ROUND_UP(cir, 100);
+	cir = DIV_ROUND_UP_ULL(cir, 100);
 	/* Avoid using zero rate */
 	cir = cir ?: 1;
 	/* Burst unit is 4kB */
-	cbs = DIV_ROUND_UP(cbs, 4096);
+	cbs = DIV_ROUND_UP_ULL(cbs, 4096);
 	/* Avoid using zero burst */
 	cbs = cbs ?: 1;
 
-	if (!FIELD_FIT(QSYS_CIR_CFG_CIR_RATE, cir) ||
-	    !FIELD_FIT(QSYS_CIR_CFG_CIR_BURST, cbs))
+	if (cir > FIELD_MAX(QSYS_CIR_CFG_CIR_RATE) ||
+	    cbs > FIELD_MAX(QSYS_CIR_CFG_CIR_BURST))
 		return -EINVAL;
 
 	lan_rmw(QSYS_SE_CFG_SE_AVB_ENA_SET(1) |
