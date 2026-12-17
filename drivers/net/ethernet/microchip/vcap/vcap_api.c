@@ -422,7 +422,9 @@ bool vcap_detect_uninit_keyset_addr(struct vcap_control *vctrl,
 
 	vcap_sw_width = vctrl->vcaps[vt].sw_width;
 	keyset_sw_regs = DIV_ROUND_UP(vcap_sw_width, 32);
-	rem_mask = (1 << (vcap_sw_width % 32)) - 1;
+	/* A width that is a multiple of 32 uses all of the last subword */
+	rem_mask = vcap_sw_width % 32 ? GENMASK(vcap_sw_width % 32 - 1, 0) :
+					 GENMASK(31, 0);
 	for (idx = 0; idx < keyset_sw_regs; ++idx) {
 		/* Only the last subword is masked with rem_mask, ignoring spare
 		 * bits */
@@ -465,7 +467,7 @@ int vcap_addr_keysets(struct vcap_control *vctrl,
 	vcap_read_addr(vctrl, admin, addr);
 	/* Skip uninitialized key/mask entries */
 	if (vcap_detect_uninit_keyset_addr(vctrl, admin, admin->cache.keystream,
-					   admin->cache.keystream))
+					   admin->cache.maskstream))
 		return -EINVAL;
 	/* Decode and locate the keysets */
 	return vcap_find_keystream_keysets(vctrl, vt, admin->cache.keystream,
@@ -2796,18 +2798,22 @@ struct vcap_rule *vcap_decode_rule(struct vcap_rule_internal *elem)
 
 	err = vcap_read_rule(ri);
 	if (err)
-		return ERR_PTR(err);
+		goto err_free;
 
 	err = vcap_decode_keyset(ri);
 	if (err)
-		return ERR_PTR(err);
+		goto err_free;
 
 	err = vcap_decode_actionset(ri);
 	if (err)
-		return ERR_PTR(err);
+		goto err_free;
 
 out:
 	return &ri->data;
+
+err_free:
+	vcap_free_rule(&ri->data);
+	return ERR_PTR(err);
 }
 
 /* Get a copy of the rule. */
