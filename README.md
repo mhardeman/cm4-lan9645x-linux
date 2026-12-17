@@ -14,9 +14,9 @@ still in the plain-text `README` and in `Documentation/`.
 | CPU conduit | BCM GENET (CM4 on-module PHY) → LAN9645x port |
 | Base | `rpi-6.18.y` @ `5958a3136819` (Linux 6.18.67). Originally developed on `16ae2649dcfa` (Linux 6.18.65) |
 | Feature source | Microchip UNG BSP `bsp-6.18-2026.12` (Linux 6.18.51). Originally ported from `bsp-6.18-2026.09` (Linux 6.18.36) + 2 local pre-patches, both of which are in 2026.12 |
-| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v10` (LAN8814 fixes), `poe8-6.18.67-v9` (tag driver fixes), `poe8-6.18.67-v8` (MDIO controller fixes), `poe8-6.18.67-v7` (MFD SPI fixes), `poe8-6.18.67-v6` (shutdown teardown), `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
+| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v11` (page register accessors), `poe8-6.18.67-v10` (LAN8814 fixes), `poe8-6.18.67-v9` (tag driver fixes), `poe8-6.18.67-v8` (MDIO controller fixes), `poe8-6.18.67-v7` (MFD SPI fixes), `poe8-6.18.67-v6` (shutdown teardown), `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
 | Kernel release | `6.18.67-ipifonypoe-v8` |
-| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes, OIC interrupt fixes, shutdown teardown and MFD SPI fixes on 2026-12-15; MDIO controller and tag driver fixes on 2026-12-16; LAN8814 interrupt and work fixes on 2026-12-16 |
+| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes, OIC interrupt fixes, shutdown teardown and MFD SPI fixes on 2026-12-15; MDIO controller and tag driver fixes on 2026-12-16; LAN8814 interrupt and work fixes on 2026-12-16; page register accessor fix on 2026-12-17 |
 
 Contents:
 
@@ -61,7 +61,9 @@ multi-function driver ([MFD SPI fixes](#mfd-spi-fixes); tag
 ([tag driver fixes](#tag-driver-fixes); tag `poe8-6.18.67-v9`).
 Patches 0094–0096 fix the LAN8814 interrupt handler and the LAN8814
 workaround works ([LAN8814 fixes](#lan8814-fixes); tag
-`poe8-6.18.67-v10`).
+`poe8-6.18.67-v10`). Patches 0097–0098 make the extended page register
+accessors return errors ([page register accessors](#page-register-accessors);
+tag `poe8-6.18.67-v11`).
 
 ### Pre-existing local change
 
@@ -257,6 +259,18 @@ the reviews these came from.
 | 0095 | net: phy: micrel: lan8814: lock the autoneg and forced-speed works | Both works ran without `phydev->lock`: the autoneg work called `genphy_config_aneg()` unlocked, and during a cable test, which disables autoneg, could enable it again mid-measurement. They now take the lock with `mutex_trylock()` (a blocking lock would deadlock against `cancel_delayed_work_sync()` under the lock), act only in `PHY_NOLINK`, and check every read; the forced-speed work no longer stops for good after a read error. |
 | 0096 | README.md: record the LAN8814 fixes | This documentation. |
 
+### Page register accessors
+
+`lanphy_read_page_reg()`, `lanphy_write_page_reg()` and
+`lanphy_modify_page_reg()` are upstream code, used by the LAN8814 (lan5–lan8)
+and LAN9645x internal PHY (lan1–lan4) drivers for every extended page
+register. Section 9 has the review this came from.
+
+| # | Patch | Notes |
+|---|---|---|
+| 0097 | net: phy: micrel: return errors from the extended page accessors | `lanphy_write_page_reg()` kept the write's result in its `u16` argument, so a failed write returned a positive value (65531 for `-EIO`) and every `ret < 0` check on it passed, e.g. in `lan9645x_config_init()`; `lan8814_get_sqi()` reported an SQI of 65531. The three writes that select the register were unchecked in all three accessors, so after one failed a read could return another register's value. A helper now selects the register and returns the first error, the data access is skipped after one, and errors come back negative. Also upstream. |
+| 0098 | README.md: record the page register accessor fix | This documentation. |
+
 ### Microchip pre-patches (already in the BSP tree used as the source)
 
 Both are part of BSP 2026.12 itself.
@@ -376,6 +390,7 @@ AT91 and EVB DTs.
 | Tagger header checks | none before `vlan_remove_tag()` or the receive pulls | `pskb_may_pull()` for the VLAN header and for the 66 bytes pulled on receive (0091, 0092) | Malformed frames read stale memory, or `skb_pull()`'s NULL. |
 | LAN8814/LAN8842 interrupt loops | a failed MDIO read never ends them | the error ends them; `phy_error()` in the handler (0094) | Also upstream. |
 | LAN8814 autoneg and forced-speed works | unlocked; run in any PHY state, including a cable test; reads unchecked or ending the work | `mutex_trylock()` of `phydev->lock`, only in `PHY_NOLINK`, reads checked (0095) | The autoneg "kick" (`genphy_config_aneg()`) is kept, though it normally writes nothing. |
+| Extended page register accessors | a failed write returned as a positive value; the register-select writes unchecked | errors returned negative; the data access skipped after a failed select (0097) | Also upstream. |
 | Cable test | LAN9645x tests pair A right after disabling autoneg; negative fault distances wrap | waits 100 ms first, on LAN9645x and LAN8814 (0070, 0072); distance clamped at 0 m (0071) | Pair A always read OK on the LAN9645x; distances of 42949672 m. |
 | lan966x, sparx5 | the BSP's own drivers, converted to the new VCAP API | upstream drivers with only the VCAP API change (0069) | Not used on the PoE8; kept as close to stock as possible, but buildable. |
 
@@ -618,8 +633,9 @@ fixes, tag `poe8-6.18.67-v5` at 0080, before the shutdown teardown, and
 tag `poe8-6.18.67-v6` at 0082, before the MFD SPI fixes, tag
 `poe8-6.18.67-v7` at 0087, before the MDIO controller fixes, and tag
 `poe8-6.18.67-v8` at 0090, before the tag driver fixes, tag
-`poe8-6.18.67-v9` at 0093, before the LAN8814 fixes, and tag
-`poe8-6.18.67-v10` at 0096. For the original 6.18.65 series,
+`poe8-6.18.67-v9` at 0093, before the LAN8814 fixes, tag
+`poe8-6.18.67-v10` at 0096, before the page register accessor fix,
+and tag `poe8-6.18.67-v11` at 0098. For the original 6.18.65 series,
 use `16ae2649dcfa` and `../patches-6.18.65/`.
 
 ## 9. Verification performed
@@ -1195,6 +1211,51 @@ all PASS:
   within 9 s of each reload, OIC state and interrupt delivery correct in
   every cycle. The autoneg works were running again afterwards.
 * No new kernel warnings.
+
+The error paths were checked by review only.
+
+**Page register accessors (0097), 2026-12-17.** A ninth external
+review made three claims about the LAN8814 driver, and a tenth three
+about its PTP code and the LAN9645x internal PHY. Checked against the code,
+upstream (`rpi-7.4.y`), the Microchip BSPs since 2023, the LAN8814D data
+sheet and AN4284, and on the board:
+* `lanphy_write_page_reg()` returns a failed write as a positive value:
+  true, and the three register-select writes of all the accessors were
+  unchecked. Fixed (0097).
+* `priv->rev` is never read on the LAN8814, so its revision A–C
+  workarounds run on the PoE8's D0 parts (PHY ID 0x00221664): true, but
+  no Microchip BSP has ever set it, so they have always run everywhere,
+  including in all testing here. The A/B swap duplicates upstream's
+  unconditional write; what the strap override does on D0 is not
+  documented. Not changed.
+* The LAN8842 PTP helpers use the LAN8814's private data layout: true,
+  and upstream; the PoE8 has no LAN8842, and its internal PHYs use the
+  LAN8814 layout. Not changed.
+* PTP latencies: a link change restores the uncorrected latencies, and
+  moving from one-step to two-step leaves one-step insertion on (true);
+  corrected values carried across a reload (false: probe resets the
+  timestamp unit first). PTP is not used on the PoE8. Not changed.
+* A falling-edge capture reads one rising-edge register, a PLL error
+  leaks the PHC, and the package join is unchecked: true, but PTP is not
+  used, and the PLL path needs `microchip,1588-clock-freq`, which the
+  overlay does not set. Not changed.
+* The LAN9645x internal PHY's interrupt setup writes registers 25 and 31
+  whole and only when enabling: true, as upstream; harmless with the
+  OIC's edge-triggered sources. Its `genphy_resume()` loses the
+  interrupt setup after power-down: false. Taking lan3 down and up left
+  the registers as they were, and its link-up interrupt arrived. Not
+  changed.
+
+Bench on board 1 (`6.18.67-ipifonypoe-v8-13`, 0097 on top of v10), all
+PASS:
+* All nine PHYs bound; links as before.
+* 50 SQI reads on lan7: 48 at 7/7 and 2 at 6/7, none failed.
+* The LAN8814 and LAN9645x temperature sensors read before and after
+  the reloads, so their setup worked on every probe.
+* 20 overlay reloads (`reload4`): 20/20, the lan7 phone answering
+  within 7 s of each reload, OIC state and interrupt delivery correct in
+  every cycle.
+* No new kernel warnings and no page register error messages.
 
 The error paths were checked by review only.
 
