@@ -14,9 +14,9 @@ still in the plain-text `README` and in `Documentation/`.
 | CPU conduit | BCM GENET (CM4 on-module PHY) → LAN9645x port |
 | Base | `rpi-6.18.y` @ `5958a3136819` (Linux 6.18.67). Originally developed on `16ae2649dcfa` (Linux 6.18.65) |
 | Feature source | Microchip UNG BSP `bsp-6.18-2026.12` (Linux 6.18.51). Originally ported from `bsp-6.18-2026.09` (Linux 6.18.36) + 2 local pre-patches, both of which are in 2026.12 |
-| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v11` (page register accessors), `poe8-6.18.67-v10` (LAN8814 fixes), `poe8-6.18.67-v9` (tag driver fixes), `poe8-6.18.67-v8` (MDIO controller fixes), `poe8-6.18.67-v7` (MFD SPI fixes), `poe8-6.18.67-v6` (shutdown teardown), `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
+| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v12` (switch setup and AFI fixes), `poe8-6.18.67-v11` (page register accessors), `poe8-6.18.67-v10` (LAN8814 fixes), `poe8-6.18.67-v9` (tag driver fixes), `poe8-6.18.67-v8` (MDIO controller fixes), `poe8-6.18.67-v7` (MFD SPI fixes), `poe8-6.18.67-v6` (shutdown teardown), `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
 | Kernel release | `6.18.67-ipifonypoe-v8` |
-| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes, OIC interrupt fixes, shutdown teardown and MFD SPI fixes on 2026-12-15; MDIO controller and tag driver fixes on 2026-12-16; LAN8814 interrupt and work fixes on 2026-12-16; page register accessor fix on 2026-12-17 |
+| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes, OIC interrupt fixes, shutdown teardown and MFD SPI fixes on 2026-12-15; MDIO controller and tag driver fixes on 2026-12-16; LAN8814 interrupt and work fixes on 2026-12-16; page register accessor fix, switch setup and AFI fixes on 2026-12-17 |
 
 Contents:
 
@@ -63,7 +63,9 @@ Patches 0094–0096 fix the LAN8814 interrupt handler and the LAN8814
 workaround works ([LAN8814 fixes](#lan8814-fixes); tag
 `poe8-6.18.67-v10`). Patches 0097–0098 make the extended page register
 accessors return errors ([page register accessors](#page-register-accessors);
-tag `poe8-6.18.67-v11`).
+tag `poe8-6.18.67-v11`). Patches 0099–0101 fix the switch setup's error
+handling and the AFI injection header ([switch setup and AFI
+fixes](#switch-setup-and-afi-fixes); tag `poe8-6.18.67-v12`).
 
 ### Pre-existing local change
 
@@ -271,6 +273,19 @@ register. Section 9 has the review this came from.
 | 0097 | net: phy: micrel: return errors from the extended page accessors | `lanphy_write_page_reg()` kept the write's result in its `u16` argument, so a failed write returned a positive value (65531 for `-EIO`) and every `ret < 0` check on it passed, e.g. in `lan9645x_config_init()`; `lan8814_get_sqi()` reported an SQI of 65531. The three writes that select the register were unchecked in all three accessors, so after one failed a read could return another register's value. A helper now selects the register and returns the first error, the data access is skipped after one, and errors come back negative. Also upstream. |
 | 0098 | README.md: record the page register accessor fix | This documentation. |
 
+### Switch setup and AFI fixes
+
+Both in the BSP's LAN9645x switch driver. The setup runs on every probe of
+the switch, at each overlay load on the PoE8; the AFI (automatic frame
+injector) is used by MRP and by Microchip's AFI netlink interface, neither
+of which the PoE8 uses. Section 9 has the review these came from.
+
+| # | Patch | Notes |
+|---|---|---|
+| 0099 | net: dsa: lan9645x: fix error handling in the switch setup | The port number check allowed one past the end of `ports[]` (the DSA core rejects such a port first); the "too many ports" path leaked a node reference; a timeout of the switch RAM initialisation was logged and setup carried on; and `-EPROBE_DEFER` from the ptp, ptp-ext or ana interrupt lookup was taken as "no interrupt", leaving PTP and the analyser interrupts off. Setup now fails or defers instead. The delay parser's ignored result is left as is: it treats every port child node as a delay entry, so failing would break ports with a `fixed-link` node. |
+| 0100 | net: dsa: lan9645x: give AFI frames a destination port set | The frames sent for the AFI to capture had the port number in the injection header's DSTS field, which holds a port set. No effect on the hardware, which ignores DSTS for these frames, but now as defined and as in lan966x. |
+| 0101 | README.md: record the switch setup and AFI fixes | This documentation. |
+
 ### Microchip pre-patches (already in the BSP tree used as the source)
 
 Both are part of BSP 2026.12 itself.
@@ -391,6 +406,8 @@ AT91 and EVB DTs.
 | LAN8814/LAN8842 interrupt loops | a failed MDIO read never ends them | the error ends them; `phy_error()` in the handler (0094) | Also upstream. |
 | LAN8814 autoneg and forced-speed works | unlocked; run in any PHY state, including a cable test; reads unchecked or ending the work | `mutex_trylock()` of `phydev->lock`, only in `PHY_NOLINK`, reads checked (0095) | The autoneg "kick" (`genphy_config_aneg()`) is kept, though it normally writes nothing. |
 | Extended page register accessors | a failed write returned as a positive value; the register-select writes unchecked | errors returned negative; the data access skipped after a failed select (0097) | Also upstream. |
+| Switch setup errors | RAM initialisation timeout ignored; `-EPROBE_DEFER` from the interrupt lookups taken as no interrupt | setup fails or defers (0099) | |
+| AFI injection header | DSTS set to the port number | DSTS set to the port's bit (0100) | No effect on the hardware. |
 | Cable test | LAN9645x tests pair A right after disabling autoneg; negative fault distances wrap | waits 100 ms first, on LAN9645x and LAN8814 (0070, 0072); distance clamped at 0 m (0071) | Pair A always read OK on the LAN9645x; distances of 42949672 m. |
 | lan966x, sparx5 | the BSP's own drivers, converted to the new VCAP API | upstream drivers with only the VCAP API change (0069) | Not used on the PoE8; kept as close to stock as possible, but buildable. |
 
@@ -625,7 +642,7 @@ on the command line to drop the trailing `+` that the build adds when
 building from git.
 
 To reproduce the series on a fresh `rpi-6.18.y` checkout at `5958a3136819`:
-`git am ../patches-6.18.67/00*.patch`. For the BSP 2026.09 version, apply
+`git am ../patches-6.18.67/*.patch`. For the BSP 2026.09 version, apply
 only 0001–0055 (tag `poe8-6.18.67-v2` is at 0053; 0054/0055 only move
 this README). Tag `poe8-6.18.67-v3` is at 0074, before the shared QSGMII
 link fixes, tag `poe8-6.18.67-v4` at 0077, before the OIC interrupt
@@ -635,7 +652,8 @@ tag `poe8-6.18.67-v6` at 0082, before the MFD SPI fixes, tag
 `poe8-6.18.67-v8` at 0090, before the tag driver fixes, tag
 `poe8-6.18.67-v9` at 0093, before the LAN8814 fixes, tag
 `poe8-6.18.67-v10` at 0096, before the page register accessor fix,
-and tag `poe8-6.18.67-v11` at 0098. For the original 6.18.65 series,
+tag `poe8-6.18.67-v11` at 0098, before the switch setup and AFI fixes,
+and tag `poe8-6.18.67-v12` at 0101. For the original 6.18.65 series,
 use `16ae2649dcfa` and `../patches-6.18.65/`.
 
 ## 9. Verification performed
@@ -1258,6 +1276,44 @@ PASS:
 * No new kernel warnings and no page register error messages.
 
 The error paths were checked by review only.
+
+**Switch setup and AFI fixes (0099/0100), 2026-12-17.** An eleventh
+external review made two claims about the LAN9645x switch driver,
+checked against the code, the data sheet, the register reference, the
+BSP's lan966x driver and on the board:
+* The frames sent for the AFI to capture carry the port number in DSTS,
+  a port set, so they would be dropped (port 0), sent out the wrong
+  port, or copied to several: the code is as described, the effects are
+  not. With fast injection of 1000 frames on lan7, lan4, lan3 and lan6
+  (chip ports 5, 4, 3, 8) every frame left through the requested port
+  (1008, as the AFI rounds up to whole sequences), none through the
+  ports DSTS decoded to (lan1 stayed within its own background), and
+  none reached the CPU; the AFI frame table recorded destination 0 for
+  each. The AFI takes a frame marked for it whatever its DSTS and
+  injects through the port of its own DTI or TTI entry. Port 0 is the
+  CPU port, which neither the AFI interface nor MRP can use. Fixed for
+  consistency (0100).
+* Setup errors: the port number check accepted one past the end of
+  `ports[]` (true, but the DSA core rejects such a port first); a node
+  reference leaked on one error path, the switch reset's result and the
+  delay parser's result were ignored, and `-EPROBE_DEFER` from the
+  interrupt lookups was taken as "no interrupt" (true). On the PoE8
+  fw_devlink holds the switch back until the OIC has bound, and its
+  ports have no child nodes. All fixed except the delay parser (0099),
+  for the reason in the table above.
+
+Bench on board 1 (`6.18.67-ipifonypoe-v8-14`, 0099/0100 on top of v11),
+all PASS:
+* The switch probed with its ptp, ptp-ext and ana interrupts, at boot
+  and after every reload.
+* The AFI test above repeated: the same result, and still destination 0
+  in the frame table, so the AFI does not derive it from DSTS.
+* 20 overlay reloads (`reload4`): 20/20, the lan7 phone answering
+  within 7 s of each reload, OIC state and interrupt delivery correct in
+  every cycle.
+* No new kernel warnings.
+
+The deferral and RAM timeout paths were checked by review only.
 
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). Within the 2026.12
