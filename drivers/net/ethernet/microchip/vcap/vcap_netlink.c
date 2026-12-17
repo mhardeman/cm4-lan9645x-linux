@@ -27,14 +27,15 @@ struct vcap_nl {
 };
 
 static LIST_HEAD(vcap_nl_list);
-/* Protects vcap_nl_list during platform registration and removal.
+/* Serializes platform registration and removal.
  *
- * We cannot use rtnl_lock here because genl_register_family() takes cb_lock,
- * and genl handlers (under cb_lock) take rtnl_lock via pre_doit. Holding
- * rtnl_lock during registration would create a circular dependency.
+ * We cannot hold rtnl_lock across genl_register_family() or
+ * genl_unregister_family(): they take cb_lock, and genl handlers (under
+ * cb_lock) take rtnl_lock via pre_doit. That would be a circular dependency.
  *   rtnl_mutex -> cb_lock (registration) vs cb_lock -> rtnl_mutex (handlers)
  *
- * At runtime, genl handlers access the list under RTNL via pre_doit/post_doit.
+ * The genl handlers walk vcap_nl_list under RTNL (pre_doit/post_doit), so
+ * the list itself is only changed under RTNL, taken just around the change.
  */
 static DEFINE_MUTEX(vcap_nl_lock);
 static struct genl_family vcap_genl_family;
@@ -116,7 +117,7 @@ struct nla_policy vcap_genl_policy[VCAP_NL_ATTR_END] = {
 	[VCAP_NL_ATTR_PLATFORM_NAME] = { .type = NLA_STRING },
 	[VCAP_NL_ATTR_VCAPS] = { .type = NLA_NESTED },
 	[VCAP_NL_ATTR_VCAP_ITEM] = { .type = NLA_NESTED },
-	[VCAP_NL_ATTR_VCAP_TYPE] = { .type = NLA_U8 },
+	[VCAP_NL_ATTR_VCAP_TYPE] = NLA_POLICY_MAX(NLA_U8, VCAP_TYPE_MAX - 1),
 	[VCAP_NL_ATTR_VCAP_NAME] = { .type = NLA_STRING },
 	[VCAP_NL_ATTR_VCAP_LOOKUP] = { .type = NLA_U8 },
 	[VCAP_NL_ATTR_RULE_LIST] = { .type = NLA_NESTED },
@@ -146,7 +147,9 @@ struct nla_policy vcap_genl_policy[VCAP_NL_ATTR_END] = {
 	[VCAP_NL_ATTR_ACTION_NAME] = { .type = NLA_STRING },
 	[VCAP_NL_ATTR_ACTION_WIDTH] = { .type = NLA_U16 },
 	[VCAP_NL_ATTR_ACTION_TYPE] = { .type = NLA_U16 },
-	[VCAP_NL_ATTR_VALUE] = { .type = NLA_BINARY }, /* key/mask/action */
+	/* key/mask/action: the largest is a 128 bit key with its mask */
+	[VCAP_NL_ATTR_VALUE] = { .type = NLA_BINARY,
+				  .len = sizeof(struct vcap_u128_key) },
 	[VCAP_NL_ATTR_PORT_ITEM] = { .type = NLA_NESTED },
 	[VCAP_NL_ATTR_PORT_INFO] = { .type = NLA_STRING },
 	[VCAP_NL_ATTR_VCAP_INSTANCE] = { .type = NLA_U8 },
@@ -164,6 +167,22 @@ static const char *vcap_genl_name(struct vcap_nl *vnl)
 static bool vcap_genl_has_platforms(void)
 {
 	return !list_empty(&vcap_nl_list);
+}
+
+/* A VCAP type from userspace may only index the client's vcaps[] if the
+ * client has an instance of that type: the array need not have an entry
+ * for every type.
+ */
+static bool vcap_genl_vtype_valid(struct vcap_control *vctrl, u32 vtype)
+{
+	struct vcap_admin *admin;
+
+	if (vtype >= VCAP_TYPE_MAX)
+		return false;
+	list_for_each_entry(admin, &vctrl->list, list)
+		if (admin->vtype == vtype)
+			return vctrl->vcaps[vtype].rows != 0;
+	return false;
 }
 
 static struct vcap_nl *vcap_genl_by_name(char *platform)
@@ -205,46 +224,53 @@ static int vcap_put_keyfields(struct sk_buff *msg, struct vcap_admin *admin, str
 	struct vcap_client_keyfield_data *key;
 	struct vcap_client_keyfield *ckf;
 	const struct vcap_field *fields;
+	int err = 0;
 
 	fields = vcap_keyfields(vctrl, admin->vtype, rule->keyset);
 	if (!fields)
 		return -1;
 
 	start_keys = nla_nest_start(msg, VCAP_NL_ATTR_KEYS);
+	if (!start_keys)
+		return -EMSGSIZE;
 
 	/* Loop over keys and add them to the netlink message */
 	list_for_each_entry(ckf, &rule->keyfields, ctrl.list) {
 		key = &ckf->data;
 		start_key = nla_nest_start(msg, VCAP_NL_ATTR_KEY_ITEM);
-		nla_put_u16(msg, VCAP_NL_ATTR_KEY_ID, ckf->ctrl.key);
+		if (!start_key ||
+		    nla_put_u16(msg, VCAP_NL_ATTR_KEY_ID, ckf->ctrl.key))
+			return -EMSGSIZE;
 		pr_debug("%s:%d: field: %s\n", __func__, __LINE__,
 			 vctrl->stats->keyfield_names[ckf->ctrl.key]);
 		switch (ckf->ctrl.type) {
 		case VCAP_FIELD_BIT:
-			nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(key->u1), &key->u1);
+			err = nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(key->u1), &key->u1);
 			break;
 		case VCAP_FIELD_U32:
-			nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(key->u32), &key->u32);
+			err = nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(key->u32), &key->u32);
 			break;
 		case VCAP_FIELD_U48:
-			nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(key->u48), &key->u48);
+			err = nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(key->u48), &key->u48);
 			break;
 		case VCAP_FIELD_U56:
-			nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(key->u56), &key->u56);
+			err = nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(key->u56), &key->u56);
 			break;
 		case VCAP_FIELD_U64:
-			nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(key->u64), &key->u64);
+			err = nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(key->u64), &key->u64);
 			break;
 		case VCAP_FIELD_U72:
-			nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(key->u72), &key->u72);
+			err = nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(key->u72), &key->u72);
 			break;
 		case VCAP_FIELD_U112:
-			nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(key->u112), &key->u112);
+			err = nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(key->u112), &key->u112);
 			break;
 		case VCAP_FIELD_U128:
-			nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(key->u128), &key->u128);
+			err = nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(key->u128), &key->u128);
 			break;
 		}
+		if (err)
+			return err;
 		nla_nest_end(msg, start_key);
 	}
 	nla_nest_end(msg, start_keys);
@@ -258,46 +284,53 @@ static int vcap_put_actionfields(struct sk_buff *msg, struct vcap_admin *admin, 
 	struct vcap_client_actionfield_data *action;
 	struct vcap_client_actionfield *caf;
 	const struct vcap_field *fields;
+	int err = 0;
 
 	fields = vcap_actionfields(vctrl, admin->vtype, rule->actionset);
 	if (!fields)
 		return -1;
 
 	start_actions = nla_nest_start(msg, VCAP_NL_ATTR_ACTIONS);
+	if (!start_actions)
+		return -EMSGSIZE;
 
 	/* Loop over actions and add them to the netlink message */
 	list_for_each_entry(caf, &rule->actionfields, ctrl.list) {
 		action = &caf->data;
 		start_action = nla_nest_start(msg, VCAP_NL_ATTR_ACTION_ITEM);
-		nla_put_u16(msg, VCAP_NL_ATTR_ACTION_ID, caf->ctrl.action);
+		if (!start_action ||
+		    nla_put_u16(msg, VCAP_NL_ATTR_ACTION_ID, caf->ctrl.action))
+			return -EMSGSIZE;
 		pr_debug("%s:%d: field: %s\n", __func__, __LINE__,
 			 vctrl->stats->actionfield_names[caf->ctrl.action]);
 		switch (caf->ctrl.type) {
 		case VCAP_FIELD_BIT:
-			nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(action->u1), &action->u1);
+			err = nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(action->u1), &action->u1);
 			break;
 		case VCAP_FIELD_U32:
-			nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(action->u32), &action->u32);
+			err = nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(action->u32), &action->u32);
 			break;
 		case VCAP_FIELD_U48:
-			nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(action->u48), &action->u48);
+			err = nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(action->u48), &action->u48);
 			break;
 		case VCAP_FIELD_U56:
-			nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(action->u56), &action->u56);
+			err = nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(action->u56), &action->u56);
 			break;
 		case VCAP_FIELD_U64:
-			nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(action->u64), &action->u64);
+			err = nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(action->u64), &action->u64);
 			break;
 		case VCAP_FIELD_U72:
-			nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(action->u72), &action->u72);
+			err = nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(action->u72), &action->u72);
 			break;
 		case VCAP_FIELD_U112:
-			nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(action->u112), &action->u112);
+			err = nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(action->u112), &action->u112);
 			break;
 		case VCAP_FIELD_U128:
-			nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(action->u128), &action->u128);
+			err = nla_put(msg, VCAP_NL_ATTR_VALUE, sizeof(action->u128), &action->u128);
 			break;
 		}
+		if (err)
+			return err;
 		nla_nest_end(msg, start_action);
 	}
 	nla_nest_end(msg, start_actions);
@@ -311,28 +344,28 @@ static void vcap_genl_copy_keyfield(struct vcap_client_keyfield_data *data,
 
 	switch (ftype) {
 	case VCAP_FIELD_BIT:
-		nla_memcpy((void *)&data->u1, value, nla_len(value));
+		nla_memcpy(&data->u1, value, sizeof(data->u1));
 		break;
 	case VCAP_FIELD_U32:
-		nla_memcpy((void *)&data->u32, value, nla_len(value));
+		nla_memcpy(&data->u32, value, sizeof(data->u32));
 		break;
 	case VCAP_FIELD_U48:
-		nla_memcpy((void *)&data->u48, value, nla_len(value));
+		nla_memcpy(&data->u48, value, sizeof(data->u48));
 		break;
 	case VCAP_FIELD_U56:
-		nla_memcpy((void *)&data->u56, value, nla_len(value));
+		nla_memcpy(&data->u56, value, sizeof(data->u56));
 		break;
 	case VCAP_FIELD_U64:
-		nla_memcpy((void *)&data->u64, value, nla_len(value));
+		nla_memcpy(&data->u64, value, sizeof(data->u64));
 		break;
 	case VCAP_FIELD_U72:
-		nla_memcpy((void *)&data->u72, value, nla_len(value));
+		nla_memcpy(&data->u72, value, sizeof(data->u72));
 		break;
 	case VCAP_FIELD_U112:
-		nla_memcpy((void *)&data->u112, value, nla_len(value));
+		nla_memcpy(&data->u112, value, sizeof(data->u112));
 		break;
 	case VCAP_FIELD_U128:
-		nla_memcpy((void *)&data->u128, value, nla_len(value));
+		nla_memcpy(&data->u128, value, sizeof(data->u128));
 		break;
 	}
 }
@@ -344,28 +377,28 @@ static void vcap_genl_copy_actionfield(struct vcap_client_actionfield_data *data
 
 	switch (ftype) {
 	case VCAP_FIELD_BIT:
-		nla_memcpy((void *)&data->u1, value, nla_len(value));
+		nla_memcpy(&data->u1, value, sizeof(data->u1));
 		break;
 	case VCAP_FIELD_U32:
-		nla_memcpy((void *)&data->u32, value, nla_len(value));
+		nla_memcpy(&data->u32, value, sizeof(data->u32));
 		break;
 	case VCAP_FIELD_U48:
-		nla_memcpy((void *)&data->u48, value, nla_len(value));
+		nla_memcpy(&data->u48, value, sizeof(data->u48));
 		break;
 	case VCAP_FIELD_U56:
-		nla_memcpy((void *)&data->u56, value, nla_len(value));
+		nla_memcpy(&data->u56, value, sizeof(data->u56));
 		break;
 	case VCAP_FIELD_U64:
-		nla_memcpy((void *)&data->u64, value, nla_len(value));
+		nla_memcpy(&data->u64, value, sizeof(data->u64));
 		break;
 	case VCAP_FIELD_U72:
-		nla_memcpy((void *)&data->u72, value, nla_len(value));
+		nla_memcpy(&data->u72, value, sizeof(data->u72));
 		break;
 	case VCAP_FIELD_U112:
-		nla_memcpy((void *)&data->u112, value, nla_len(value));
+		nla_memcpy(&data->u112, value, sizeof(data->u112));
 		break;
 	case VCAP_FIELD_U128:
-		nla_memcpy((void *)&data->u128, value, nla_len(value));
+		nla_memcpy(&data->u128, value, sizeof(data->u128));
 		break;
 	}
 }
@@ -412,7 +445,7 @@ static int vcap_genl_add_rule_key_value(struct vcap_rule *rule,
 					enum vcap_key_field key_id,
 					enum vcap_field_type ftype)
 {
-	struct vcap_client_keyfield_data data;
+	struct vcap_client_keyfield_data data = {};
 
 	vcap_genl_copy_keyfield(&data, value, ftype);
 	return vcap_genl_add_rule_key_value_by_type(rule, key_id, ftype, &data);
@@ -508,7 +541,7 @@ static int vcap_genl_add_rule_action_value(struct vcap_rule *rule,
 					enum vcap_action_field action_id,
 					enum vcap_field_type ftype)
 {
-	struct vcap_client_actionfield_data data;
+	struct vcap_client_actionfield_data data = {};
 
 	vcap_genl_copy_actionfield(&data, value, ftype);
 	return vcap_genl_add_rule_action_value_by_type(rule, action_id, ftype, &data);
@@ -603,7 +636,7 @@ static int vcap_genl_mod_rule_action_value(struct vcap_rule *rule,
 					enum vcap_action_field action_id,
 					enum vcap_field_type ftype)
 {
-	struct vcap_client_actionfield_data data;
+	struct vcap_client_actionfield_data data = {};
 
 	vcap_genl_copy_actionfield(&data, value, ftype);
 	return vcap_genl_mod_rule_action_by_type(rule, action_id, ftype, &data);
@@ -697,7 +730,7 @@ static int vcap_genl_mod_rule_key_value(struct vcap_rule *rule,
 					enum vcap_key_field key_id,
 					enum vcap_field_type ftype)
 {
-	struct vcap_client_keyfield_data data;
+	struct vcap_client_keyfield_data data = {};
 
 	vcap_genl_copy_keyfield(&data, value, ftype);
 	return vcap_genl_mod_rule_key_by_type(rule, key_id, ftype, &data);
@@ -986,7 +1019,7 @@ static int vcap_genl_get_port_info(struct sk_buff *skb, struct genl_info *info)
 		goto invalid_info;
 	}
 	vtype = nla_get_u8(info->attrs[VCAP_NL_ATTR_VCAP_TYPE]);
-	if (vctrl->vcaps[vtype].rows == 0) {
+	if (!vcap_genl_vtype_valid(vctrl, vtype)) {
 		NL_SET_ERR_MSG_MOD(info->extack, "VCAP_ID is invalid");
 		err = -EINVAL;
 		goto invalid_info;
@@ -1075,8 +1108,15 @@ static int vcap_genl_reset_rule_counter(struct sk_buff *skb, struct genl_info *i
 	rule_id = nla_get_u32(info->attrs[VCAP_NL_ATTR_RULE_ID]);
 
 	rule = vcap_get_rule(vctrl, rule_id);
+	if (IS_ERR(rule)) {
+		NL_SET_ERR_MSG_MOD(info->extack, "Could not get this rule id");
+		err = PTR_ERR(rule);
+		goto invalid_info;
+	}
 
-	if (vcap_rule_set_counter(rule, &ctr)) {
+	err = vcap_rule_set_counter(rule, &ctr);
+	vcap_free_rule(rule);
+	if (err) {
 		NL_SET_ERR_MSG_MOD(info->extack, "Could not reset counter");
 		err = -EINVAL;
 		goto invalid_info;
@@ -1205,7 +1245,7 @@ static int vcap_genl_mod_rule(struct sk_buff *skb, struct genl_info *info)
 	if (!admin) {
 		NL_SET_ERR_MSG_MOD(info->extack, "Could not get the VCAP of this rule");
 		err = -EINVAL;
-		goto invalid_info;
+		goto err_rule_free;
 	}
 
 	/* Modify keys */
@@ -1244,6 +1284,10 @@ static int vcap_genl_mod_rule(struct sk_buff *skb, struct genl_info *info)
 		err = -EINVAL;
 		goto err_rule_free;
 	}
+
+	/* The copy has been written back: it is no longer needed */
+	vcap_free_rule(rule);
+	rule = NULL;
 
 	/* Create the response */
 	msg = genlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
@@ -1317,6 +1361,11 @@ static int vcap_genl_get_rule(struct sk_buff *skb, struct genl_info *info)
 		goto invalid_info;
 	}
 	admin = vcap_find_admin(vctrl, rule->vcap_chain_id);
+	if (!admin) {
+		NL_SET_ERR_MSG_MOD(info->extack, "Could not get the VCAP of this rule");
+		err = -EINVAL;
+		goto err_rule_free;
+	}
 
 	if (vcap_rule_get_counter(rule, &counter)) {
 		NL_SET_ERR_MSG_MOD(info->extack, "Could not get the rule counter");
@@ -1378,6 +1427,7 @@ static int vcap_genl_get_rule(struct sk_buff *skb, struct genl_info *info)
 	if (vcap_put_actionfields(msg, admin, rule))
 		goto nla_put_failure;
 
+	vcap_free_rule(rule);
 	genlmsg_end(msg, hdr);
 	return genlmsg_reply(msg, info);
 
@@ -1488,7 +1538,7 @@ static int vcap_genl_add_rule(struct sk_buff *skb, struct genl_info *info)
 		goto invalid_info;
 	}
 	vtype = nla_get_u8(info->attrs[VCAP_NL_ATTR_VCAP_TYPE]);
-	if (vctrl->vcaps[vtype].rows == 0) {
+	if (!vcap_genl_vtype_valid(vctrl, vtype)) {
 		NL_SET_ERR_MSG_MOD(info->extack, "VCAP_ID is invalid");
 		err = -EINVAL;
 		goto invalid_info;
@@ -1668,7 +1718,7 @@ static int vcap_genl_get_actionset_info(struct sk_buff *skb,
 		goto invalid_info;
 	}
 	vt = nla_get_u8(info->attrs[VCAP_NL_ATTR_VCAP_TYPE]);
-	if (vctrl->vcaps[vt].rows == 0) {
+	if (!vcap_genl_vtype_valid(vctrl, vt)) {
 		NL_SET_ERR_MSG_MOD(info->extack, "VCAP_ID is invalid");
 		err = -EINVAL;
 		goto invalid_info;
@@ -1746,7 +1796,7 @@ static int vcap_genl_get_keyset_info(struct sk_buff *skb,
 		goto invalid_info;
 	}
 	vt = nla_get_u8(info->attrs[VCAP_NL_ATTR_VCAP_TYPE]);
-	if (vctrl->vcaps[vt].rows == 0) {
+	if (!vcap_genl_vtype_valid(vctrl, vt)) {
 		NL_SET_ERR_MSG_MOD(info->extack, "VCAP_ID is invalid");
 		err = -EINVAL;
 		goto invalid_info;
@@ -1824,7 +1874,7 @@ static int vcap_genl_get_vcap_info(struct sk_buff *skb,
 		goto invalid_info;
 	}
 	vtype = nla_get_u8(info->attrs[VCAP_NL_ATTR_VCAP_TYPE]);
-	if (vctrl->vcaps[vtype].rows == 0) {
+	if (!vcap_genl_vtype_valid(vctrl, vtype)) {
 		NL_SET_ERR_MSG_MOD(info->extack, "VCAP_ID is invalid");
 		err = -EINVAL;
 		goto invalid_info;
@@ -1897,6 +1947,8 @@ static int vcap_genl_vcap_info(struct vcap_control *ctrl, enum vcap_type vtype,
 	list_for_each_entry(admin, &ctrl->list, list) {
 		if (admin->vtype == vtype && admin->vinst == vinst) {
 			start_vcap = nla_nest_start(msg, VCAP_NL_ATTR_VCAP_INFO_ITEM);
+			if (!start_vcap)
+				return -EMSGSIZE;
 			vcap_show_admin_info(ctrl, admin, &out);
 			nla_nest_end(msg, start_vcap);
 			break;
@@ -1927,7 +1979,7 @@ static int vcap_genl_get_vcap_instance_info(struct sk_buff *skb,
 		goto invalid_info;
 	}
 	vtype = nla_get_u8(info->attrs[VCAP_NL_ATTR_VCAP_TYPE]);
-	if (vctrl->vcaps[vtype].rows == 0) {
+	if (!vcap_genl_vtype_valid(vctrl, vtype)) {
 		NL_SET_ERR_MSG_MOD(info->extack, "VCAP_ID is invalid");
 		err = -EINVAL;
 		goto invalid_info;
@@ -2119,7 +2171,7 @@ static int vcap_genl_get_platform_info(struct sk_buff *skb,
 	for (vtype = 0; vtype < VCAP_TYPE_MAX; ++vtype) {
 		struct nlattr *start_vcap;
 
-		if (vctrl->vcaps[vtype].rows) {
+		if (vcap_genl_vtype_valid(vctrl, vtype)) {
 			start_vcap = nla_nest_start(msg, VCAP_NL_ATTR_VCAP_ITEM);
 			if (!start_vcap)
 				goto nla_put_failure;
@@ -2281,14 +2333,22 @@ int vcap_netlink_init_from_priv(void *priv,
 	vnl->to_ndev = to_ndev;
 	vnl->vctrl = ctrl;
 	vnl->name = name;
+	rtnl_lock();
 	list_add(&vnl->list, &vcap_nl_list);
+	rtnl_unlock();
 	if (first_platform)
 		err = genl_register_family(&vcap_genl_family);
+	if (err) {
+		rtnl_lock();
+		list_del(&vnl->list);
+		rtnl_unlock();
+	}
 	mutex_unlock(&vcap_nl_lock);
 
 	if (err) {
 		pr_err("genl_register_family() vcap netlink failed: '%s' %d",
 		       vcap_genl_family.name, err);
+		kfree(vnl);
 		return err;
 	}
 
@@ -2309,6 +2369,7 @@ EXPORT_SYMBOL_GPL(vcap_netlink_init);
 void vcap_netlink_uninit(struct vcap_control *vctrl)
 {
 	struct vcap_nl *vnl, *found = NULL;
+	bool last_platform;
 
 	mutex_lock(&vcap_nl_lock);
 	list_for_each_entry(vnl, &vcap_nl_list, list) {
@@ -2320,10 +2381,14 @@ void vcap_netlink_uninit(struct vcap_control *vctrl)
 	if (!found)
 		goto out;
 
+	/* After this no handler can find the platform: they run under RTNL */
+	rtnl_lock();
 	list_del(&found->list);
+	last_platform = !vcap_genl_has_platforms();
+	rtnl_unlock();
 	kfree(found);
 
-	if (!vcap_genl_has_platforms()) {
+	if (last_platform) {
 		genl_unregister_family(&vcap_genl_family);
 		pr_info("Unregistered netlink family for VCAP '%s'",
 			vcap_genl_family.name);
