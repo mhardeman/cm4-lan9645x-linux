@@ -473,7 +473,7 @@ static int lan9645x_afi_frm_inject(struct afi_control *afi, u32 port_no,
 
 	memset(ifh, 0, LAN9645X_IFH_LEN);
 	LAN9645X_IFH_SET(ifh, IFH_BYPASS, 1);
-	LAN9645X_IFH_SET(ifh, IFH_DSTS, port->chip_port);
+	LAN9645X_IFH_SET(ifh, IFH_DSTS, BIT_ULL(port->chip_port));
 	LAN9645X_IFH_SET(ifh, IFH_AFI, 1);
 	LAN9645X_IFH_SET(ifh, IFH_QOS_CLASS, prio);
 

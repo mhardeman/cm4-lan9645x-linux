@@ -538,7 +538,7 @@ static int lan9645x_mrp_port_hijack_test(struct mrp_port *mrp_port,
 	seq_num = NUM_PHYS_PORTS * 4 + port->chip_port;
 	memset(ifh, 0, LAN9645X_IFH_LEN);
 	LAN9645X_IFH_SET(ifh, IFH_BYPASS, 1);
-	LAN9645X_IFH_SET(ifh, IFH_DSTS, port->chip_port);
+	LAN9645X_IFH_SET(ifh, IFH_DSTS, BIT_ULL(port->chip_port));
 	LAN9645X_IFH_SET(ifh, IFH_AFI, 1);
 	LAN9645X_IFH_SET(ifh, IFH_REW_OAM, 1);
 	LAN9645X_IFH_SET(ifh, IFH_PDU_TYPE, 2);
