@@ -302,10 +302,16 @@ static int lan9645x_ptp_apply_cfg(struct lan9645x *lan9645x, int port,
 		p->ptp_rx_cmd = false;
 		lan9645x_ptp_hsr_flush_tx_skbs(p);
 		break;
-	case HWTSTAMP_FILTER_ALL:
+	/* The traps take every PTP frame over L2, UDP/IPv4 and UDP/IPv6 (ports
+	 * 319 and 320) to the CPU, and only those are timestamped: say so,
+	 * rather than claim all frames.
+	 */
 	case HWTSTAMP_FILTER_PTP_V1_L4_EVENT:
 	case HWTSTAMP_FILTER_PTP_V1_L4_SYNC:
 	case HWTSTAMP_FILTER_PTP_V1_L4_DELAY_REQ:
+		p->ptp_rx_cmd = true;
+		cfg->rx_filter = HWTSTAMP_FILTER_PTP_V1_L4_EVENT;
+		break;
 	case HWTSTAMP_FILTER_PTP_V2_L4_EVENT:
 	case HWTSTAMP_FILTER_PTP_V2_L4_SYNC:
 	case HWTSTAMP_FILTER_PTP_V2_L4_DELAY_REQ:
@@ -315,9 +321,8 @@ static int lan9645x_ptp_apply_cfg(struct lan9645x *lan9645x, int port,
 	case HWTSTAMP_FILTER_PTP_V2_EVENT:
 	case HWTSTAMP_FILTER_PTP_V2_SYNC:
 	case HWTSTAMP_FILTER_PTP_V2_DELAY_REQ:
-	case HWTSTAMP_FILTER_NTP_ALL:
 		p->ptp_rx_cmd = true;
-		cfg->rx_filter = HWTSTAMP_FILTER_ALL;
+		cfg->rx_filter = HWTSTAMP_FILTER_PTP_V2_EVENT;
 		break;
 	default:
 		return -ERANGE;
@@ -629,27 +634,37 @@ static void lan9645x_ptp_tod_save(struct lan9645x *lan9645x, int dom)
 		lan9645x, PTP_PIN_CFG(TOD_ACC_PIN));
 }
 
+/* Complete a nanoseconds-only hardware timestamp with the seconds from a
+ * PHC time read after it, at most a second later.
+ *
+ * The nanosecond counter shows the last 16 ns of a second as 0x3ffffff0 to
+ * 0x3fffffff, with the seconds counter already incremented (see
+ * lan9645x_ptp_gettime64()), and a stamp can carry such a value too. Taken
+ * as such it is larger than any time in the second, so the stamp would be
+ * placed a second early; it is the last 16 ns of the stamp's own second.
+ */
+static void lan9645x_ptp_stamp_to_ts(const struct timespec64 *now,
+				     u32 stamp_ns, struct timespec64 *ts)
+{
+	if ((stamp_ns & 0xFFFFFFF0) == 0x3FFFFFF0)
+		stamp_ns = 999999984 + (stamp_ns & 0xf);
+
+	ts->tv_sec = now->tv_sec;
+	/* The second has incremented since the stamp was taken */
+	if (stamp_ns > now->tv_nsec)
+		ts->tv_sec--;
+	ts->tv_nsec = stamp_ns;
+}
+
 static void lan9645x_get_hwtimestamp(struct lan9645x *lan9645x,
 				     struct timespec64 *ts,
 				     u32 nsec)
 {
-	/* Read current PTP time to get seconds */
-	u32 curr_nsec;
+	struct timespec64 now;
 
-	mutex_lock(&lan9645x->ptp_clock_lock);
-
-	lan9645x_ptp_tod_save(lan9645x, LAN9645X_PHC_PORT);
-
-	ts->tv_sec = lan_rd(lan9645x, PTP_TOD_SEC_LSB(TOD_ACC_PIN));
-	curr_nsec = lan_rd(lan9645x, PTP_TOD_NSEC(TOD_ACC_PIN));
-
-	ts->tv_nsec = nsec;
-
-	/* Sec has incremented since the ts was registered */
-	if (curr_nsec < nsec)
-		ts->tv_sec--;
-
-	mutex_unlock(&lan9645x->ptp_clock_lock);
+	/* The full time of the port PHC, negative nanoseconds corrected */
+	lan9645x_ptp_gettime64(&lan9645x->phc[LAN9645X_PHC_PORT].info, &now);
+	lan9645x_ptp_stamp_to_ts(&now, nsec, ts);
 }
 
 static struct sk_buff *lan9645x_ptp_tx_irq_skb_match(struct lan9645x_port *port,
@@ -702,11 +717,35 @@ irqreturn_t lan9645x_ptp_irq_handler(int irq, void *args)
 
 		WARN_ON(val & PTP_TWOSTEP_CTRL_OVFL);
 
-		if (!(val & PTP_TWOSTEP_CTRL_STAMP_TX))
+		/* An entry that is not the TX half of a pair (an RX entry left
+		 * by a pair broken below) is skipped. Without advancing, the
+		 * same entry would be read until the budget ran out, on every
+		 * interrupt.
+		 */
+		if (!(val & PTP_TWOSTEP_CTRL_STAMP_TX)) {
+			lan_rmw(PTP_TWOSTEP_CTRL_NXT_SET(1),
+				PTP_TWOSTEP_CTRL_NXT,
+				lan9645x, PTP_TWOSTEP_CTRL);
 			continue;
+		}
 
 		/* Retrieve the ts Tx port */
 		txport = PTP_TWOSTEP_CTRL_STAMP_PORT_GET(val);
+
+		/* An 8 bit field: anything past ports[] (the CPU port, 9) has
+		 * no frame waiting. Skip the TX half; the RX half is then
+		 * skipped as above.
+		 */
+		if (txport >= lan9645x->num_phys_ports ||
+		    !lan9645x->ports[txport]) {
+			dev_warn_ratelimited(lan9645x->dev,
+					     "TX timestamp for port %u\n",
+					     txport);
+			lan_rmw(PTP_TWOSTEP_CTRL_NXT_SET(1),
+				PTP_TWOSTEP_CTRL_NXT,
+				lan9645x, PTP_TWOSTEP_CTRL);
+			continue;
+		}
 
 		/* Retrieve its associated skb */
 		port = lan9645x->ports[txport];
@@ -1186,8 +1225,8 @@ static void lan9645x_rxtstamp_port_work(struct lan9645x *lan9645x, int port)
 	struct skb_shared_hwtstamps *shhwtstamps;
 	struct sk_buff_head received;
 	struct lan9645x_phc *phc;
+	struct timespec64 ts, now;
 	struct lan9645x_port *p;
-	struct timespec64 ts;
 	unsigned long flags;
 	struct sk_buff *skb;
 	u32 rx_ts;
@@ -1200,12 +1239,17 @@ static void lan9645x_rxtstamp_port_work(struct lan9645x *lan9645x, int port)
 	skb_queue_splice_tail_init(&p->rx_skbs, &received);
 	spin_unlock_irqrestore(&p->rx_skbs.lock, flags);
 
+	if (skb_queue_empty(&received))
+		return;
+
+	/* Every frame in the batch was received before this read, which
+	 * costs several SPI transactions: one read serves them all.
+	 */
+	lan9645x_ptp_gettime64(&phc->info, &now);
+
 	while ((skb = __skb_dequeue(&received)) != NULL) {
-		lan9645x_ptp_gettime64(&phc->info, &ts);
 		rx_ts = LAN9645X_SKB_CB(skb)->rx_ts_ns;
-		if (ts.tv_nsec < rx_ts)
-			ts.tv_sec--;
-		ts.tv_nsec = rx_ts;
+		lan9645x_ptp_stamp_to_ts(&now, rx_ts, &ts);
 		shhwtstamps = skb_hwtstamps(skb);
 		shhwtstamps->hwtstamp = ktime_set(ts.tv_sec, ts.tv_nsec);
 		lan9645x_ptp_log_rx(lan9645x, skb, ts,
@@ -1269,12 +1313,12 @@ static int lan9645x_ptp_phc_init(struct lan9645x *lan9645x,
 
 	phc->info = *clock_info;
 	phc->info.pin_config = &phc->pins[0];
+	/* The clock operations use these as soon as it is registered */
+	phc->index = index;
+	phc->lan9645x = lan9645x;
 	phc->clock = ptp_clock_register(&phc->info, lan9645x->dev);
 	if (IS_ERR(phc->clock))
 		return PTR_ERR(phc->clock);
-
-	phc->index = index;
-	phc->lan9645x = lan9645x;
 
 	return 0;
 }
@@ -1363,6 +1407,23 @@ void lan9645x_ptp_deinit(struct lan9645x *lan9645x)
 	lan9645x_ptp_log_deinit(lan9645x);
 }
 
+/* PTP frames waiting per port for the RX timestamp worker. A flood of PTP
+ * frames could otherwise outrun the worker, which reads the PHC over SPI,
+ * and queue without bound; past the limit frames are delivered at once,
+ * without a timestamp.
+ */
+#define LAN9645X_PTP_RX_QUEUE_MAX	128
+
+static bool lan9645x_rxtstamp_queue_room(struct lan9645x_port *p)
+{
+	if (skb_queue_len_lockless(&p->rx_skbs) < LAN9645X_PTP_RX_QUEUE_MAX)
+		return true;
+
+	dev_warn_ratelimited(p->lan9645x->dev,
+			     "port %d RX timestamp queue full\n", p->chip_port);
+	return false;
+}
+
 /* Called by dsa_skb_defer_rx_timestamp. Return true if we defer skb rx until
  * a timestamp is ready.
  * This is necessary since this function is called from atomic context, so we
@@ -1379,6 +1440,9 @@ bool lan9645x_rxtstamp_defer(struct dsa_switch *ds, int port,
 	p = lan9645x_to_port(lan9645x, port);
 
 	if (!lan9645x->ptp || !p->ptp_rx_cmd)
+		return false;
+
+	if (!lan9645x_rxtstamp_queue_room(p))
 		return false;
 
 	phc = &lan9645x->phc[LAN9645X_PHC_PORT];
@@ -1407,6 +1471,9 @@ bool lan9645x_rxtstamp_all_defer(struct dsa_switch *ds, int port,
 		return false;
 
 	if (ntohs(skb->protocol) != ETH_P_1588)
+		return false;
+
+	if (!lan9645x_rxtstamp_queue_room(p))
 		return false;
 
 	phc = &lan9645x->phc[LAN9645X_PHC_PORT];
@@ -1462,7 +1529,8 @@ int lan9645x_get_ts_info(struct dsa_switch *ds, int port,
 	info->tx_types = BIT(HWTSTAMP_TX_OFF) | BIT(HWTSTAMP_TX_ON) |
 			 BIT(HWTSTAMP_TX_ONESTEP_SYNC);
 	info->rx_filters = BIT(HWTSTAMP_FILTER_NONE) |
-			   BIT(HWTSTAMP_FILTER_ALL);
+			   BIT(HWTSTAMP_FILTER_PTP_V1_L4_EVENT) |
+			   BIT(HWTSTAMP_FILTER_PTP_V2_EVENT);
 
 	return 0;
 }

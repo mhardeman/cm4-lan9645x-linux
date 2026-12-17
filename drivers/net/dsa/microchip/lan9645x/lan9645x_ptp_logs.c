@@ -236,7 +236,12 @@ void lan9645x_ptp_log_tx(struct lan9645x *lan9645x, struct sk_buff *skb,
 	if (!lan9645x->ptp_enable_logs)
 		goto out;
 
+	/* A frame that is not PTP but timestamped on request (SO_TIMESTAMPING)
+	 * is taken as L2 PTP; a short one has no header.
+	 */
 	ptp_header = ptp_parse_header(skb, type);
+	if (!ptp_header)
+		goto out;
 
 	switch (ptp_get_msgtype(ptp_header, type)) {
 	case PTP_MSGTYPE_DELAY_REQ: /* Delay req */
@@ -267,15 +272,25 @@ void lan9645x_ptp_log_rx(struct lan9645x *lan9645x, struct sk_buff *skb,
 
 	__skb_push(skb, ETH_HLEN);
 
-	/* We log only PTP frames over L2 */
-	type = PTP_CLASS_L2;
+	/* We log only PTP frames over L2. Classify the frame rather than
+	 * assume it: anything with PTP timestamping enabled comes here.
+	 */
+	type = ptp_classify_raw(skb);
+	if ((type & PTP_CLASS_PMASK) != PTP_CLASS_L2)
+		goto pull;
 	ptp_header = ptp_parse_header(skb, type);
+	if (!ptp_header)
+		goto pull;
 
 	switch (ptp_get_msgtype(ptp_header, type)) {
 	case 0x0: /* Sync */
+		sync_header = (struct sync_header *)ptp_header;
+		/* The origin timestamp follows the header */
+		if ((u8 *)(sync_header + 1) > skb_tail_pointer(skb))
+			break;
+
 		seq = ntohs(ptp_header->sequence_id);
 
-		sync_header = (struct sync_header *)ptp_header;
 		origin_sec = ntohs(sync_header->sec_msb);
 		origin_sec = origin_sec << 32;
 		origin_sec |= ntohl(sync_header->sec_lsb);
@@ -302,6 +317,7 @@ void lan9645x_ptp_log_rx(struct lan9645x *lan9645x, struct sk_buff *skb,
 		break;
 	}
 
+pull:
 	__skb_pull(skb, ETH_HLEN);
 out:
 	mutex_unlock(&lan9645x->ptp_logs_lock);
@@ -319,7 +335,7 @@ int lan9645x_ptp_log_init(struct lan9645x *lan9645x)
 	if (PTR_ERR_OR_ZERO(dir))
 		return 0;
 
-	debugfs_create_file("enable_log", 0666, dir, lan9645x,
+	debugfs_create_file("enable_log", 0644, dir, lan9645x,
 			    &lan9645x_ptp_enable_log_fops);
 	debugfs_create_file("log", 0444, dir, lan9645x,
 			    &lan9645x_ptp_log_fops);
