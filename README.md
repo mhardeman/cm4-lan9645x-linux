@@ -12,11 +12,11 @@ still in the plain-text `README` and in `Documentation/`.
 | Switch | Microchip LAN9645x (e.g. LAN96459), managed over SPI |
 | External PHY | Microchip LAN8814 quad PHY, QSGMII (rev D) |
 | CPU conduit | BCM GENET (CM4 on-module PHY) → LAN9645x port |
-| Base | `rpi-6.18.y` @ `5958a3136819` (Linux 6.18.67). Originally developed on `16ae2649dcfa` (Linux 6.18.65) |
+| Base | `rpi-6.18.y` @ `33686318b4a9` (Linux 6.18.68). Previously on `5958a3136819` (Linux 6.18.67); originally developed on `16ae2649dcfa` (Linux 6.18.65) |
 | Feature source | Microchip UNG BSP `bsp-6.18-2026.12` (Linux 6.18.51). Originally ported from `bsp-6.18-2026.09` (Linux 6.18.36) + 2 local pre-patches, both of which are in 2026.12 |
-| Branch | `mdh-linux-6.18.67`. Tags: `poe8-6.18.67-v13` (VCAP netlink, CBS, PTP and tc flower fixes), `poe8-6.18.67-v12` (switch setup and AFI fixes), `poe8-6.18.67-v11` (page register accessors), `poe8-6.18.67-v10` (LAN8814 fixes), `poe8-6.18.67-v9` (tag driver fixes), `poe8-6.18.67-v8` (MDIO controller fixes), `poe8-6.18.67-v7` (MFD SPI fixes), `poe8-6.18.67-v6` (shutdown teardown), `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
-| Kernel release | `6.18.67-ipifonypoe-v8` |
-| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes, OIC interrupt fixes, shutdown teardown and MFD SPI fixes on 2026-12-15; MDIO controller and tag driver fixes on 2026-12-16; LAN8814 interrupt and work fixes on 2026-12-16; page register accessor fix, switch setup and AFI fixes, VCAP netlink, CBS, PTP and tc flower fixes on 2026-12-17 |
+| Branch | `mdh-linux-6.18.68`. Tag: `poe8-6.18.68-v1` (rebase onto 6.18.68). The 6.18.67 series stays on `mdh-linux-6.18.67`, tags: `poe8-6.18.67-v13` (VCAP netlink, CBS, PTP and tc flower fixes), `poe8-6.18.67-v12` (switch setup and AFI fixes), `poe8-6.18.67-v11` (page register accessors), `poe8-6.18.67-v10` (LAN8814 fixes), `poe8-6.18.67-v9` (tag driver fixes), `poe8-6.18.67-v8` (MDIO controller fixes), `poe8-6.18.67-v7` (MFD SPI fixes), `poe8-6.18.67-v6` (shutdown teardown), `poe8-6.18.67-v5` (OIC interrupt fixes), `poe8-6.18.67-v4` (shared QSGMII link fixes), `poe8-6.18.67-v3` (BSP 2026.12), `poe8-6.18.67-v2` (BSP 2026.09), `poe8-6.18.65-v1` (the 6.18.65 series) |
+| Kernel release | `6.18.68-ipifonypoe-v8` |
+| Work done | 2026-11-30 to 2026-12-04; rebased onto 6.18.67 on 2026-12-08; updated to BSP 2026.12 on 2026-12-14/15; shared QSGMII link fixes, OIC interrupt fixes, shutdown teardown and MFD SPI fixes on 2026-12-15; MDIO controller and tag driver fixes on 2026-12-16; LAN8814 interrupt and work fixes on 2026-12-16; page register accessor fix, switch setup and AFI fixes, VCAP netlink, CBS, PTP and tc flower fixes on 2026-12-17; rebased onto 6.18.68 on 2026-12-17 |
 
 Contents:
 
@@ -36,8 +36,11 @@ Contents:
 ## 1. Patch series
 
 The patch files are kept next to this repo in
-`cm4-poe8-linux/patches-6.18.67/`. They are the same as the commits on
-`mdh-linux-6.18.67` after `5958a3136819`. Each commit message names the
+`cm4-poe8-linux/patches-6.18.68/`. They are the same as the commits on
+`mdh-linux-6.18.68` after `33686318b4a9`. Patches 0001–0107 are the
+same in content as in `cm4-poe8-linux/patches-6.18.67/`, the series on
+6.18.67 (branch `mdh-linux-6.18.67`), which the `poe8-6.18.67-*` tags
+below refer to. Each commit message names the
 Microchip BSP commits it came from. The hardware-verified series on
 6.18.65 is kept in `cm4-poe8-linux/patches-6.18.65/` and as the annotated
 tag `poe8-6.18.65-v1`.
@@ -69,7 +72,8 @@ fixes](#switch-setup-and-afi-fixes); tag `poe8-6.18.67-v12`). Patches
 0102–0107 harden the VCAP netlink interface and fix the CBS, PTP and tc
 flower offloads ([VCAP netlink, CBS, PTP and tc flower
 fixes](#vcap-netlink-cbs-ptp-and-tc-flower-fixes); tag
-`poe8-6.18.67-v13`).
+`poe8-6.18.67-v13`). Patch 0108 records the rebase onto 6.18.68
+([6.18.68 rebase](#61868-rebase); tag `poe8-6.18.68-v1`).
 
 ### Pre-existing local change
 
@@ -308,6 +312,15 @@ these came from.
 | 0106 | net: dsa: lan9645x: fix VCAP keyset restore and chain ranges | Destroying an IS2 chain template rewrote the whole `ANA_VCAP_S2_CFG`, undoing the other lookup's changes; now only the template's lookup is restored. The last chain of IS1 lookup 2 and IS2 lookup 1 mapped to lookup 0. The MRP DMAC rule's errors were dropped. |
 | 0107 | README.md: record the VCAP netlink, CBS, PTP and tc flower fixes | This documentation. |
 
+### 6.18.68 rebase
+
+The series rebased onto `rpi-6.18.y` `33686318b4a9` (6.18.68) with no
+change to any patch; section 2 has the details.
+
+| # | Patch | Notes |
+|---|---|---|
+| 0108 | README.md: record the rebase onto 6.18.68 | This documentation. |
+
 ### Microchip pre-patches (already in the BSP tree used as the source)
 
 Both are part of BSP 2026.12 itself.
@@ -390,6 +403,21 @@ AT91 and EVB DTs.
 * Not taken, as before: the `LAN966X_SWITCH_APPL` Makefile hook, and the
   BSP's lan966x/sparx5 driver changes. This tree keeps the upstream
   lan966x/sparx5 drivers and gives them only the VCAP API change (0069).
+
+### Rebase onto 6.18.68 (2026-12-17)
+
+The series was rebased from `5958a3136819` (6.18.67) onto `rpi-6.18.y`
+`33686318b4a9` (6.18.68, 606 upstream commits) on a new branch,
+`mdh-linux-6.18.68`; `mdh-linux-6.18.67` and its tags are left as they
+were. Six upstream commits touched files the series changes: two in
+`sock.h`/`sock.c` (`sk_clone()`, `sk_peer_lock` in cloned sockets,
+`SO_PEERPIDFD`, the refcount upgrade helper), an i2c-designware suspend
+fix, and an overlay in the overlay Makefile and README. None of them
+meets the series' changes there (the `SCM_REDUNDANCY` cookie and
+control messages, the parent regmap of the i2c controller), and all
+merged automatically. `git range-diff` shows all 107 patches unchanged
+in content. `poe8_lan9645x.config` on the new `bcm2711_defconfig` gives
+the same `.config` as before.
 
 ## 3. Deliberate differences from the Microchip BSP
 
@@ -668,7 +696,9 @@ Toolchain used: `aarch64-linux-gnu-gcc` 15.2.0 (Ubuntu). Add `LOCALVERSION=`
 on the command line to drop the trailing `+` that the build adds when
 building from git.
 
-To reproduce the series on a fresh `rpi-6.18.y` checkout at `5958a3136819`:
+To reproduce the series on a fresh `rpi-6.18.y` checkout at `33686318b4a9`:
+`git am ../patches-6.18.68/*.patch` (tag `poe8-6.18.68-v1` is at 0108).
+The 6.18.67 series applies on `5958a3136819` with
 `git am ../patches-6.18.67/*.patch`. For the BSP 2026.09 version, apply
 only 0001–0055 (tag `poe8-6.18.67-v2` is at 0053; 0054/0055 only move
 this README). Tag `poe8-6.18.67-v3` is at 0074, before the shared QSGMII
@@ -1394,6 +1424,34 @@ all PASS:
 The RX timestamp path, the PTP FIFO skip, the 16 ns normalisation and
 the multi-rule flower rollback were checked by review only (the board's
 PTP is not in use, and no flower filter here needs several rules).
+
+**Rebase onto 6.18.68 (2026-12-17):** every source
+directory the series changes (26, from the LAN9645x, VCAP, MRP, AFI and
+MAC table drivers to `net/core`, `net/dsa`, `net/packet`, `net/hsr`,
+GENET, micrel, MDIO, MFD, irqchip and i2c-designware) built with the
+PoE8 config on the new base with no errors and no warnings. The
+upstream commit closest to the series is "net: phy: don't require RTNL
+to detach a PHY from an unregistered netdev", which the overlay reloads
+exercise.
+
+Bench on board 1 (`6.18.68-ipifonypoe-v8-1`, 0001–0108), all PASS:
+* Boot: the switch probed with its OIC, ptp, ptp-ext and ana
+  interrupts, the three switch PHCs and the VCAP netlink family; lan1,
+  lan3, lan4 and lan7 up, the bridge's VLAN 1 on every port, the phones
+  reachable. No kernel warnings; the only noise is the MFD core's
+  "Failed to locate of_node" for the cells the PoE8 DT does not
+  describe, as before.
+* CuPHY interrupts reach the host (an autoneg restart on lan3: two
+  interrupts, link back in 4 s).
+* VCAP netlink: the same answers to bad VCAP types, rule ids and values
+  as on 6.18.67; 1,600 get and counter reset commands.
+* PTP on lan4: 120 of 120 TX timestamps within the window, including
+  short non-PTP frames with `ptp/enable_log` on; one ptp interrupt per
+  frame; the RX filter mapping and the trap rules as on 6.18.67.
+* 20 overlay reloads (`reload4`): 20/20, the uplink back within 6 s and
+  the phones within 7 s of each, OIC state and interrupt delivery
+  correct in every cycle, the VCAP netlink family registered and
+  unregistered cleanly each time.
 
 **Not yet done:** full runtime testing of the switch features, and
 building each commit on its own (bisectability). Within the 2026.12
